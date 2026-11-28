@@ -16,7 +16,7 @@
 /* Global config */
 static struct {
     char *socket;
-    char  mode;          /* 's'=sign, 'v'=verify, 'r'=revise */
+    char  mode;          /* 's'=sign, 'v'=verify ('r' is read as 's') */
     char *domain;
     char *selector;
     char *privkey_path;
@@ -289,7 +289,7 @@ static sfsistat cb_eom(SMFICTX *ctx) {
         }
 
     } else {
-        /* Signer (and reviser: sign with new MI) */
+        /* Signer */
         dkim2_sign_config_t cfg = {
             .domain       = g_cfg.domain,
             .selector     = g_cfg.selector,
@@ -427,8 +427,16 @@ static void load_config(const char *path) {
     fclose(f);
 
     if (!g_cfg.socket) { fprintf(stderr, "config: socket= required\n"); exit(1); }
-    if (!g_cfg.mode)   { fprintf(stderr, "config: mode= required (s/v/r)\n"); exit(1); }
-    if (g_cfg.mode == 's' || g_cfg.mode == 'r') {
+    if (g_cfg.mode == 'r') {
+        /* "reviser" never differed from the signer: accepted, deprecated */
+        fprintf(stderr, "config: mode=r is deprecated, and the same as mode=s\n");
+        g_cfg.mode = 's';
+    }
+    if (g_cfg.mode != 's' && g_cfg.mode != 'v') {
+        fprintf(stderr, "config: mode= required: s (sign) or v (verify)\n");
+        exit(1);
+    }
+    if (g_cfg.mode == 's') {
         if (!g_cfg.domain)       { fprintf(stderr, "config: domain= required for signing\n"); exit(1); }
         if (!g_cfg.selector)     { fprintf(stderr, "config: selector= required for signing\n"); exit(1); }
         if (!g_cfg.privkey_path) { fprintf(stderr, "config: privkey= required for signing\n"); exit(1); }

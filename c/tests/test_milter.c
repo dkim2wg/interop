@@ -191,6 +191,18 @@ int main(void) {
         g_n_log = 0;
     }
 
+    /* mode=r ("reviser") was never a mode of its own: an alias for s */
+    {
+        const char *conf = "/tmp/dkim2_test_milter_r.conf";
+        FILE *cf = fopen(conf, "w");
+        fprintf(cf, "socket=inet:1@localhost\nmode=r\ndomain=example.com\nselector=sel\n"
+                    "privkey=%s\n", KEY);
+        fclose(cf);
+        load_config(conf);
+        remove(conf);
+        CHECK(g_cfg.mode == 's');
+    }
+
     /* contract E3.4: parent_from= lines (repeatable) let d= sign for a From
        in a parent domain; without them that From is refused */
     {

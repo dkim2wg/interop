@@ -4,16 +4,18 @@
 # Milter socket (inet or unix)
 socket=inet:8891@localhost
 
-# Mode: s=signer, v=verifier, r=reviser
+# Mode: s=signer, v=verifier. A signer stamps m=1 on a message with no
+# Message-Instance (an originating host), and extends a verified chain.
+# (mode=r, "reviser", is a deprecated alias for s.)
 mode=s
 
-# Signing domain (required for s/r modes)
+# Signing domain (required for mode s)
 domain=example.com
 
-# DKIM2 selector (required for s/r modes)
+# DKIM2 selector (required for mode s)
 selector=default
 
-# Path to PEM-encoded private key (required for s/r modes)
+# Path to PEM-encoded private key (required for mode s)
 privkey=/etc/dkim2/private.pem
 
 # Signing algorithm: ed25519-sha256 (default) or rsa-sha256
@@ -27,7 +29,7 @@ alg=ed25519-sha256
 # Authentication-Results authservid (verifier mode; defaults to "localhost")
 # authservid=mail.example.com
 
-# Signer gate (modes s/r): a message already carrying a DKIM2 chain is verified
+# Signer gate (mode s): a message already carrying a DKIM2 chain is verified
 # before it is extended, and delivered UNSIGNED (logged) if the chain does not
 # verify. A null body Recipe on a Message-Instance no DKIM2-Signature covers yet
 # (this host's own, e.g. a list manager's) is signed over; a null an upstream
