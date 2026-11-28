@@ -1,6 +1,6 @@
 Revision history for Mail::DKIM2
 
-0.36    unreleased
+0.36    2026-11-28
         dkim2-milter, from an originating host's report (thanks, Al
         Iverson):
         - Outbound mode stamps m=1 from the message itself when there is
