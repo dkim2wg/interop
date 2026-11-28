@@ -4,6 +4,13 @@ After=network.target
 Documentation=https://github.com/dkim2wg/interop/blob/master/docs/dkim2-postfix-list-host-guide.md
 Before=postfix.service
 
+# --mode both (the default): each message is signed if it comes from
+# loopback (non_smtpd_milters, a list manager's re-injection), an SMTP AUTH
+# client or --internal-hosts, and verified otherwise. Put this one socket on
+# smtpd_milters and non_smtpd_milters. Add e.g.
+#   --internal-hosts 192.0.2.0/24
+# for other hosts that relay their mail out through this one.
+
 [Service]
 Type=simple
 User=dkim2

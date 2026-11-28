@@ -182,9 +182,11 @@ Postfix sees as `unix:var/run/dkim2-milter-in.sock` and `-out.sock`. The
 outbound unit reads `/etc/dkim2/keys`; a key directory it cannot read is
 skipped with a log line, and the next domain up is tried. `dkim2-milter --help` lists the
 options; `--mode both` on one socket is also possible
-(`deploy/examples/dkim2-milter.service`) but gives Postfix no way to keep
-the inbound stamp off the list's own copies, so the two-instance layout is
-what this guide wires up.
+(`deploy/examples/dkim2-milter.service`): it treats each message by where it
+comes from, verifying mail from outside and signing mail from loopback (the
+list manager's re-injected copies), authenticated clients and
+`--internal-hosts`. The two-instance layout is what this guide wires up, and
+what mail.dkim2.com runs.
 
 **Null body Recipes.** A list that rewrites a body (content filtering, DMARC
 wrap) records a null body Recipe in its Message-Instance: the previous body is

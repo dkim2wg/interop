@@ -1,0 +1,31 @@
+[Unit]
+Description=DKIM2 Milter Daemon (originating host: m=1 + sign)
+After=network.target
+Before=postfix.service
+
+# For a host that sends its own mail (a blog, an app server) and takes no
+# inbound mail through this milter. No snapshot directory: with no inbound
+# milter there is nothing to diff against, and the milter stamps m=1 from
+# each message itself. In main.cf:
+#   non_smtpd_milters = inet:127.0.0.1:8893
+#   smtpd_milters     = inet:127.0.0.1:8893   (mail submitted over SMTP)
+#   milter_default_action = accept
+
+[Service]
+Type=simple
+User=dkim2
+Group=postfix
+ExecStart=/usr/local/bin/dkim2-milter \
+    --mode outbound \
+    --socket inet:8893@127.0.0.1 \
+    --keydir /etc/dkim2/keys
+Restart=on-failure
+RestartSec=5
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
