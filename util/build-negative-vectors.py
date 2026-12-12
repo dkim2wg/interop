@@ -76,6 +76,20 @@ Writes:
                                       added to a signed message: i= missing
   multi-malformed-header-instance-gap.eml -- that, and m=2 missing: the
                                       malformed header is primary
+  header-field-too-long.eml        -- a signed field of 65537 octets (local limit
+                                      MAX_FIELD_LENGTH); REJECT
+  positive-control-field-at-limit.eml -- the same at 65536 octets; ACCEPT
+  multi-header-field-too-long-instance-gap.eml -- that, and m=2 missing: the
+                                      long field is primary
+  multi-malformed-header-field-too-long.eml -- a long field and a line with no
+                                      colon: the malformed line is primary
+  too-many-recipients.eml          -- rt= with 101 addresses (MAX_RECIPIENTS);
+                                      REJECT
+  positive-control-hundred-recipients.eml -- rt= with 100; ACCEPT
+  multi-recipients-*.eml           -- 101 rt= and one more fault: an s= value
+                                      that is not base64 (syntax error first),
+                                      f=exploded on i=1 (exploded first), a
+                                      duplicate Selector (recipients first)
   lone-junk-signature.eml          -- an unsigned message whose only DKIM2 field
                                          is "DKIM2-Signature: m=1; d=evil.example";
                                          REJECT (PERMERROR, not "none")
@@ -946,6 +960,103 @@ def build_multi_malformed_header_instance_gap():
     """NEGATIVE, two faults: m=2 missing (C9 step f) and a line with no
     colon. The malformed header section is reported first."""
     return _with_header_line(build_instance_gap(), b"NoColonHere\r\n")
+
+
+# Local limits (2026-12-11): no header field over MAX_FIELD_LENGTH octets
+# (65536, name to the end of its last line, folds included, the final CRLF
+# not), and no rt= over MAX_RECIPIENTS (100) addresses.  These are signed
+# for real: the only fault is the length or the count.
+MAX_FIELD_LENGTH = 65536
+
+
+def _field_of(n):
+    """A "Keywords:" field of exactly n octets, folded every 70."""
+    f = b"Keywords: "
+    while len(f) < n:
+        f += b"\r\n " + b"x" * 68 if len(f) + 71 <= n else b"x" * (n - len(f))
+    assert len(f) == n
+    return f
+
+
+def _signed_with_field(n):
+    headers, body = load_base()
+    headers = headers + [_field_of(n)]
+    mi_hdr = ds.build_message_instance(headers, body, version=1, algs=["sha256"])
+    sig_hdr = build_multi_sig([mi_hdr], [], seq=1, mi_version=1, timestamp=TS,
+                              domain=DOM, mailfrom=MF, rcptto=RT,
+                              entries=[("sel1", key("sel1"))])
+    return assemble(sig_hdr, mi_hdr, headers, body)
+
+
+def build_header_field_too_long():
+    """NEGATIVE: a signed field of 65537 octets."""
+    return _signed_with_field(MAX_FIELD_LENGTH + 1)
+
+
+def build_positive_field_at_limit():
+    """POSITIVE CONTROL: the same field at 65536 octets; ACCEPT."""
+    return _signed_with_field(MAX_FIELD_LENGTH)
+
+
+def build_multi_header_field_too_long_instance_gap():
+    """NEGATIVE, two faults: m=2 missing (C9 step f) and a 65537-octet
+    field.  The long field is reported first, after malformed lines."""
+    return _with_header_line(build_instance_gap(), _field_of(MAX_FIELD_LENGTH + 1) + b"\r\n")
+
+
+def build_multi_malformed_header_field_too_long():
+    """NEGATIVE, two faults: a line with no colon and a 65537-octet field.
+    The malformed header section is reported first."""
+    return _with_header_line(build_header_field_too_long(), b"NoColonHere\r\n")
+
+
+def _signed_for(n_rcpt):
+    headers, body = load_base()
+    mi_hdr = ds.build_message_instance(headers, body, version=1, algs=["sha256"])
+    sig_hdr = build_multi_sig([mi_hdr], [], seq=1, mi_version=1, timestamp=TS,
+                              domain=DOM, mailfrom=MF,
+                              rcptto=[f"r{i}@test2.dkim2.com" for i in range(1, n_rcpt + 1)],
+                              entries=[("sel1", key("sel1"))])
+    return assemble(sig_hdr, mi_hdr, headers, body)
+
+
+def build_too_many_recipients():
+    """NEGATIVE: rt= with 101 addresses, signed; refused after rt='s syntax,
+    before any key is fetched."""
+    return _signed_for(101)
+
+
+def build_positive_hundred_recipients():
+    """POSITIVE CONTROL: rt= with 100 addresses; ACCEPT."""
+    return _signed_for(100)
+
+
+# Where the limit sits, the same in every implementation: after every
+# syntax error, the tag checks and the i=1 exploded flag; before the
+# duplicate Selector and the 8-item limit.  These edit the signed field
+# (each fault is found before any signature is checked).
+def _edit_sig(msg, pattern, repl):
+    out, n = re.subn(pattern, repl, msg, count=1)
+    assert n == 1, pattern
+    return out
+
+
+def build_multi_recipients_bad_s_value():
+    """NEGATIVE, two faults: 101 rt= and an s= value that is not base64.
+    The syntax error is primary."""
+    return _edit_sig(build_too_many_recipients(), rb"(s=sel1:rsa-sha256:)[^;]*", rb"\1!!!!")
+
+
+def build_multi_recipients_exploded_i1():
+    """NEGATIVE, two faults: 101 rt= and f=exploded on i=1.  The exploded
+    flag is primary."""
+    return _edit_sig(build_too_many_recipients(), rb"; m=1;", b"; m=1; f=exploded;")
+
+
+def build_multi_recipients_dup_selector():
+    """NEGATIVE, two faults: 101 rt= and the same Selector twice in s=.
+    The recipient limit is primary."""
+    return _edit_sig(build_too_many_recipients(), rb"s=(sel1:rsa-sha256:[^;]*)", rb"s=\1,\1")
 
 
 # Every i= and m= is a chain number: 1*DIGIT, at most two digits naming
@@ -2213,6 +2324,16 @@ FIXTURES = {
     "key-rsa-too-short.eml": build_key_rsa_too_short,
     "null-two.eml": build_null_two,
     "positive-control-from-trailing-dot.eml": build_positive_from_trailing_dot,
+    # local limits (2026-12-11)
+    "header-field-too-long.eml": build_header_field_too_long,
+    "positive-control-field-at-limit.eml": build_positive_field_at_limit,
+    "multi-header-field-too-long-instance-gap.eml": build_multi_header_field_too_long_instance_gap,
+    "multi-malformed-header-field-too-long.eml": build_multi_malformed_header_field_too_long,
+    "too-many-recipients.eml": build_too_many_recipients,
+    "positive-control-hundred-recipients.eml": build_positive_hundred_recipients,
+    "multi-recipients-bad-s-value.eml": build_multi_recipients_bad_s_value,
+    "multi-recipients-exploded-i1.eml": build_multi_recipients_exploded_i1,
+    "multi-recipients-dup-selector.eml": build_multi_recipients_dup_selector,
 }
 
 

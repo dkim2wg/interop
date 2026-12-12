@@ -88,7 +88,9 @@ chain-number bound of 100 (`i=101`, `i=99999999999999999999`, a signature
 `m=4294967297`, a Message-Instance `m=99999999999999999999`), or not
 1*DIGIT (`m=4294967297x`) — which must be a PERMERROR before any gap check
 walks up to it, and a Recipe whose JSON gives a key twice (`"b"` as `[...]`
-and `null`, either order, or an `"h"` key twice). Draft -07 added: Chain of
+and `null`, either order, or an `"h"` key twice), and two more local
+limits: a header field over 65536 octets (folds included) and an `rt=` of
+more than 100 recipients. Draft -07 added: Chain of
 Custody failures (a bounce `mf=<>` signed by a domain that was not in the
 previous `rt=`; an `nd=` hop by the parent of the `rt=` domain, since only the
 first parameter of the relaxed match is shortened; a hop after `nd=` that is
