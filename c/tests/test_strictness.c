@@ -251,7 +251,9 @@ static void test_algorithms(const char *mi) {
     }
 
     {
-        enum { N = 4000 };
+        /* As many as fit within the field-length limit
+           (DKIM2_MAX_FIELD_LENGTH): about 54 KB. */
+        enum { N = 2000 };
         item_t *it = calloc(N + 1, sizeof *it);
         char (*sels)[16] = calloc(N, 16), (*algs)[24] = calloc(N, 24);
         for (int i = 0; i < N; i++) {
@@ -263,7 +265,7 @@ static void test_algorithms(const char *mi) {
         s = make_sig(mi, g_now, it, N + 1);
         dkim2_verify_result_t r = verify(mi, s, 0);
         /* -08 (contract D3): at most 8 items, before any key is fetched */
-        expect("4000 unknown items + one good item: too many, no lookup", r, DKIM2_PERMERROR,
+        expect("2000 unknown items + one good item: too many, no lookup", r, DKIM2_PERMERROR,
             "PERMERROR: DKIM2-Signature i=1 has more than 8 signatures", 0);
         free(s); free(it); free(sels); free(algs);
     }

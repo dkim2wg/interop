@@ -198,31 +198,42 @@ static void test_sign_chain(void) {
         CHECK_PASS(res);
         msg_free(&m);
     }
-    /* 300 recipients with long addresses: rt= holds every one (it used to
-       be built in a fixed 4096-byte buffer with no bounds check). 900 takes
-       the signing input past 64KB, where build_sign_input used to drop the
-       new signature's own field and sign without it. */
+    /* The most recipients (DKIM2_MAX_RECIPIENTS), with long addresses: rt=
+       holds every one (it used to be built in a fixed 4096-byte buffer
+       with no bounds check). In the second round each address is about
+       430 octets, so the signature is about 58 KB, within the field-length
+       limit; signed twice, the second signing input is past 64KB, where
+       build_sign_input used to drop the new signature's own field and
+       sign without it. */
     for (int round = 0; round < 2; round++) {
-        const int N = round ? 900 : 300;
-        static char addrs[900][96];
-        static char *rcpts[901];
+        enum { N = DKIM2_MAX_RECIPIENTS };
+        static char addrs[N][480];
+        static char *rcpts[N + 1];
         for (int i = 0; i < N; i++) {
-            snprintf(addrs[i], sizeof addrs[i],
-                     "<recipient-%03d-with-a-rather-long-local-part@dest.example>", i);
+            if (round)
+                snprintf(addrs[i], sizeof addrs[i], "<recipient-%03d-%0400d@dest.example>", i, 0);
+            else
+                snprintf(addrs[i], sizeof addrs[i],
+                         "<recipient-%03d-with-a-rather-long-local-part@dest.example>", i);
             rcpts[i] = addrs[i];
         }
         rcpts[N] = NULL;
         static char bigsig[262144];
         msg_t m;
         msg_init(&m, "a@example.com", "test", "Hello\r\n");
-        CHECK(lib_sign(&m, "example.com", "<a@example.com>", rcpts, 0, err, sizeof err,
-                       bigsig, sizeof bigsig) == 0);
-        dkim2_sig_t *s = dkim2_sig_parse(bigsig);
-        int n = 0;
-        for (; s && s->rt && s->rt[n]; n++) ;
-        CHECK(n == N);
-        CHECK(s && s->rt && strcmp(s->rt[N - 1], addrs[N - 1]) == 0);
-        dkim2_sig_free(s);
+        for (int hop = 0; hop <= round; hop++) {
+            /* The next hop's MAIL FROM is one of the previous rt=, in its d=. */
+            CHECK(lib_sign(&m, hop ? "dest.example" : "example.com", hop ? addrs[0] : "<a@example.com>", rcpts, 0,
+                           err, sizeof err, bigsig, sizeof bigsig) == 0);
+            if (round) CHECK(strlen(bigsig) > 50000);
+            dkim2_sig_t *s = dkim2_sig_parse(bigsig);
+            int n = 0;
+            for (; s && s->rt && s->rt[n]; n++) ;
+            CHECK(n == N);
+            CHECK(s && s->rt && strcmp(s->rt[N - 1], addrs[N - 1]) == 0);
+            CHECK(s && s->i == hop + 1);
+            dkim2_sig_free(s);
+        }
         dkim2_verify_result_t res = verify(&m);
         CHECK_PASS(res);
         msg_free(&m);

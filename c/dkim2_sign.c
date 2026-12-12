@@ -309,6 +309,21 @@ int dkim2_do_sign(dkim2_ctx_t *ctx, const dkim2_sign_config_t *cfg,
         snprintf(ctx->errmsg, sizeof ctx->errmsg, "not signing: malformed header field");
         return -1;
     }
+    /* Local limits (DKIM2_MAX_FIELD_LENGTH, DKIM2_MAX_RECIPIENTS): what a
+       verifier here would refuse is not signed. */
+    if (dkim2_headers_too_long((const char *const *)ctx->headers, ctx->n_headers)) {
+        snprintf(ctx->errmsg, sizeof ctx->errmsg, "not signing: header field too long");
+        return -1;
+    }
+    {
+        int n = 0;
+        while (ctx->rcpt_to && ctx->rcpt_to[n]) n++;
+        if (n > DKIM2_MAX_RECIPIENTS) {
+            snprintf(ctx->errmsg, sizeof ctx->errmsg, "not signing: more than %d recipients",
+                     DKIM2_MAX_RECIPIENTS);
+            return -1;
+        }
+    }
     /* An i=/m= that is not a chain number (dkim2_chain_number_error; the
        parsers left the field out of the lists) is refused even with the
        gate skipped: the next i= and m= are computed from the existing ones
@@ -547,6 +562,15 @@ int dkim2_do_sign(dkim2_ctx_t *ctx, const dkim2_sign_config_t *cfg,
     free(mf_b64); free(rt_b64);
     if (!complete_sig) {
         snprintf(ctx->errmsg, sizeof ctx->errmsg, "out of memory");
+        return -1;
+    }
+    /* The field as it is sent (unfolded: "DKIM2-Signature: " + value)
+       must be within DKIM2_MAX_FIELD_LENGTH, or no verifier here takes it. */
+    if (strlen("DKIM2-Signature: ") + strlen(complete_sig) > DKIM2_MAX_FIELD_LENGTH) {
+        free(complete_sig);
+        snprintf(ctx->errmsg, sizeof ctx->errmsg,
+                 "not signing: DKIM2-Signature would be longer than %d octets",
+                 DKIM2_MAX_FIELD_LENGTH);
         return -1;
     }
 

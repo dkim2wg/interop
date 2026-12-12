@@ -303,7 +303,9 @@ int main(void) {
        fixed 8192/4096-byte buffers (and 512 bytes per base64 address), and
        ran past them with many rt= values, a long address or a long r=. */
     {
-        enum { N = 200 };
+        /* The most recipients a signature may have (DKIM2_MAX_RECIPIENTS):
+           still well over the old 8192 bytes. */
+        enum { N = DKIM2_MAX_RECIPIENTS };
         static char raw[65536], line[160], enc[2048];
         char mf[600] = "<";
         /* 400 octets: within the parser's 512, but over 512 once in base64 */

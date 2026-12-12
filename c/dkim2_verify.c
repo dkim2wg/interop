@@ -771,6 +771,14 @@ static int structure_error(const dkim2_ctx_t *ctx, int outbound, char *msg, size
         snprintf(msg, msgsz, "PERMERROR: malformed header field");
         return -1;
     }
+    /* Then a field longer than the local limit (DKIM2_MAX_FIELD_LENGTH),
+       any field: before every check below, and before any key lookup. */
+    if ((ctx->mi_list || ctx->sig_list || ctx->bad_list
+         || ctx->n_mi_fields || ctx->n_sig_fields)
+        && dkim2_headers_too_long((const char *const *)ctx->headers, ctx->n_headers)) {
+        snprintf(msg, msgsz, "PERMERROR: header field too long");
+        return -1;
+    }
 
     /* a. Too many fields (the chain-length limit), parsed or not:
        Message-Instance first. */

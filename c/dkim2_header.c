@@ -427,6 +427,13 @@ static int paths_ok(const char *v, int single) {
     return ok && (!single || items == 1);
 }
 
+/* How many comma-separated items an rt= value holds. */
+static int rt_count(const char *v) {
+    int n = 1;
+    for (; *v; v++) if (*v == ',') n++;
+    return n;
+}
+
 /* -09 §12.5, §14.2 (contract E6): 1 when an f= value holds the flag
    "exploded" (comma-separated, WSP around each), which i=1 MUST NOT carry. */
 static int has_exploded_flag(const char *f) {
@@ -494,6 +501,12 @@ dkim2_sig_t *dkim2_sig_parse_err(const char *value, char *errbuf, size_t errbufs
        and before the duplicate Selector. */
     else if (tl && atoi(iv) == 1 && has_exploded_flag(tag_get(tl, "f")))
         snprintf(errbuf, errbufsz, "PERMERROR: DKIM2-Signature i=1 has an exploded flag");
+    /* Local limit (2026-12-11): after rt='s syntax and the tag checks, as
+       in every implementation here; before the duplicate Selector and the
+       8-item limit, and before any key is fetched. */
+    else if (tl && tag_get(tl, "rt") && rt_count(tag_get(tl, "rt")) > DKIM2_MAX_RECIPIENTS)
+        snprintf(errbuf, errbufsz, "PERMERROR: DKIM2-Signature i=%d has more than %d recipients",
+                 atoi(iv), DKIM2_MAX_RECIPIENTS);
     /* -09 §10.9: then a repeated Selector, then the local limit (D3). */
     else if (tl && s_list_error(tag_get(tl, "s")) == -2)
         snprintf(errbuf, errbufsz, "PERMERROR: DKIM2-Signature i=%d has a duplicate selector", atoi(iv));
@@ -529,6 +542,7 @@ dkim2_sig_t *dkim2_sig_parse(const char *value) {
         if (nd) sig->nd = strdup(nd);
         /* Bracketed paths only (a syntax error otherwise). */
         if ((mf && !paths_ok(mf, 1)) || (rt && !paths_ok(rt, 0))) goto err;
+        if (rt && rt_count(rt) > DKIM2_MAX_RECIPIENTS) goto err;
         if (mf) {
             unsigned char dec[512]; int n = b64_decode(mf, dec, sizeof dec);
             if (n < 0) goto err;
@@ -752,5 +766,23 @@ int dkim2_header_field_malformed(const char *field) {
 int dkim2_headers_malformed(const char *const *fields, int n) {
     for (int i = 0; i < n; i++)
         if (dkim2_header_field_malformed(fields[i])) return 1;
+    return 0;
+}
+
+/* Linear, and stops one octet past the limit. */
+int dkim2_header_field_too_long(const char *field) {
+    size_t n = 0;
+    for (const char *p = field; *p; p++) {
+        if (*p == '\r' && p[1] == '\n') { if (!p[2]) break; n += 2; p++; continue; }
+        if (*p == '\n') { if (!p[1]) break; n += 2; }
+        else n++;
+        if (n > DKIM2_MAX_FIELD_LENGTH) return 1;
+    }
+    return n > DKIM2_MAX_FIELD_LENGTH;
+}
+
+int dkim2_headers_too_long(const char *const *fields, int n) {
+    for (int i = 0; i < n; i++)
+        if (dkim2_header_field_too_long(fields[i])) return 1;
     return 0;
 }

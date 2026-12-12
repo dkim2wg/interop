@@ -9,6 +9,14 @@
    lookup and a verification. */
 #define DKIM2_MAX_SIGNATURES 8
 
+/* Local limits, not the draft's: no header field longer than this many
+   octets (its name through the last octet of its last line, every fold
+   counted, the line break that ends it not), and no rt= with more than
+   this many addresses. Either is a PERMERROR to the verifier and a
+   refusal to the signer. */
+#define DKIM2_MAX_FIELD_LENGTH 65536
+#define DKIM2_MAX_RECIPIENTS 100
+
 /* The largest number an i= or m= may be written as (at most two digits). */
 #define DKIM2_MAX_CHAIN_NUMBER 99
 
@@ -87,3 +95,11 @@ int dkim2_header_field_malformed(const char *field);
 
 /* Non-zero when any of the n fields is malformed (above). */
 int dkim2_headers_malformed(const char *const *fields, int n);
+
+/* Non-zero when field ("Name: value\r\n", as above) is longer than
+   DKIM2_MAX_FIELD_LENGTH octets. A bare LF counts as the CRLF it is sent
+   as; the final line break is not counted. */
+int dkim2_header_field_too_long(const char *field);
+
+/* Non-zero when any of the n fields is too long (above). */
+int dkim2_headers_too_long(const char *const *fields, int n);

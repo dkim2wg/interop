@@ -954,6 +954,40 @@ is a single forward pass with a linear trim (CVE-2026-129848: values with
 linearly), and every per-level loop is bounded by DKIM2_MAX_CHAIN_LENGTH
 because dkim2_ctx_add_field keeps no field past the cap (CVE-2026-129849).
 
+## 29. Local limits: 64 KB header fields, 100 recipients (2026-12-11)
+
+Local policy, not the draft's (Perl 0.37 did it first). Both constants are
+in dkim2_header.h beside DKIM2_MAX_CHAIN_LENGTH and DKIM2_MAX_SIGNATURES.
+
+- **DKIM2_MAX_FIELD_LENGTH 65536:** a field's octets from its name through
+  the last octet of its last line, folds included, the ending line break
+  not (dkim2_header_field_too_long; a bare LF, as the milter gets folds,
+  counts as the CRLF it is sent as). Any field counts.
+  - Verifier: structure_error(), straight after the malformed-field check
+    and before C9 step a, so before numbering, gaps, hashes and the
+    prefetch (which only starts once dkim2_structure_check passes):
+    "PERMERROR: header field too long". No DKIM2 field stays NONE.
+  - Signer: "not signing: header field too long", straight after the
+    malformed-field refusal; and "not signing: DKIM2-Signature would be
+    longer than 65536 octets" when "DKIM2-Signature: " + the value it made
+    (C never folds it) is over the limit.
+  - C makes no Message-Instance with Recipes (the signer's instance has no
+    r=), so the generator's null-body fallback has nothing to apply to.
+- **DKIM2_MAX_RECIPIENTS 100:** an rt= with more items is "PERMERROR:
+  DKIM2-Signature i=N has more than 100 recipients", from
+  dkim2_sig_parse_err after every syntax error (C reports them first, the
+  rt= paths and s= base64 included), the missing tags and the i=1
+  exploded flag, and before the duplicate Selector and the 8-item limit
+  (the same place relative to those as in Perl). The signature does not parse, so it is on bad_list and no key
+  is ever fetched for it. The signer refuses more than 100 envelope
+  recipients: "not signing: more than 100 recipients".
+
+Tests: tests/test_limits.c. Shrunk to fit: test_strictness's "too many s=
+items" case (4000 items, ~108 KB, now 2000), test_header's big-format case
+and test_spec07's long-rt= case (now 100 recipients; the >64 KB signing
+input is reached by signing two ~58 KB signatures in a chain).
+util/negative-vectors.sh with VERIFIERS=c: 146/146.
+
 ## Spec Quality Issues
 
 These are ambiguities and gaps in draft-ietf-dkim-dkim2-spec-04 that caused
