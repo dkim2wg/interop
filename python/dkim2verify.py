@@ -42,6 +42,9 @@ from dkim2sign import (
     parse_message,
     malformed_header,
     MALFORMED_HEADER,
+    field_too_long,
+    FIELD_TOO_LONG,
+    MAX_RECIPIENTS,
     _to_bytes,
     _header_name,
     _should_exclude_header,
@@ -268,6 +271,12 @@ def _decode_path(b64val: str) -> str:
             "utf-8", errors="surrogateescape")
     except (binascii.Error, ValueError):
         return ""
+
+
+def _rt_count(sig_value: str) -> int:
+    """How many addresses a signature's rt= names (0 if none)."""
+    raw = _extract_tag(sig_value, "rt") or ""
+    return sum(1 for part in raw.split(",") if part.strip())
 
 
 def _rt_domains(sig_value: str) -> list[str]:
@@ -1018,6 +1027,13 @@ def _sig_content_error(sig_hdr: str) -> str | None:
         return (f"PERMERROR: DKIM2-Signature i={i_val} n= nonce exceeds 64 "
                 f"characters ({len(n_val)})")
 
+    # Local limit (MAX_RECIPIENTS): no rt= naming more addresses.  After
+    # every syntax and missing-tag error, the exploded flag and the nonce;
+    # before the duplicate Selector, the s= item limit and any key fetch.
+    if _rt_count(value) > MAX_RECIPIENTS:
+        return (f"PERMERROR: DKIM2-Signature i={i_val} has more than "
+                f"{MAX_RECIPIENTS} recipients")
+
     # -09 §10.9: the duplicate-selector check, then the local item limit.
     dup_errors = _check_signature_duplicates(items, i_val)
     return dup_errors[0] if dup_errors else None
@@ -1265,13 +1281,18 @@ PREFETCH_MAX = 8
 def _key_names(sig_headers: list[str]) -> list[str]:
     """The distinct selector._domainkey.domain names to prefetch: the
     signatures' from the top (highest i=) down, implemented algorithms
-    only, at most PREFETCH_MAX."""
+    only, at most PREFETCH_MAX.  A signature over a local limit (more than
+    MAX_RECIPIENTS rt= addresses, more than MAX_SIGNATURES s= items) is
+    refused before any key is used, so it costs no lookup here either."""
     names = []
     for h in sorted(sig_headers, key=_get_seq_from_sig, reverse=True):
         value = _get_header_value(h)
         d_val = _extract_tag(value, "d")
         s_tag = _extract_tag(value, "s")
         if not d_val or not s_tag:
+            continue
+        if (_rt_count(value) > MAX_RECIPIENTS
+                or len(_sig_items(s_tag)) > MAX_SIGNATURES):
             continue
         for parts in _sig_items(s_tag):
             if len(parts) == 3 and parts[1] in SIG_ALGS:
@@ -1383,6 +1404,10 @@ def _check_headers(headers: list[bytes], o: _Options):
     # none: there is no DKIM2 result to give.
     if (mi_headers or sig_headers) and malformed_header(headers):
         return _permerror(f"PERMERROR: {MALFORMED_HEADER}")
+    # Then the local limit on a field's length (MAX_FIELD_LENGTH octets,
+    # every field, folds included), still before the chain's structure.
+    if (mi_headers or sig_headers) and field_too_long(headers):
+        return _permerror(f"PERMERROR: {FIELD_TOO_LONG}")
 
     err = _structure_error(mi_headers, sig_headers, o)
     if err:

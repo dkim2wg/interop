@@ -141,6 +141,17 @@ def malformed_header(headers: list[bytes]) -> bool:
 MALFORMED_HEADER = "malformed header field"
 
 
+def field_too_long(headers: list[bytes]) -> bool:
+    """True if any of parse_message()'s header fields is longer than
+    MAX_FIELD_LENGTH octets: from the first octet of its name through the
+    last of its last line, every fold (CRLF and WSP) included, the line
+    break that ends it not -- which is just the entry's length."""
+    return any(len(h) > MAX_FIELD_LENGTH for h in headers)
+
+
+FIELD_TOO_LONG = "header field too long"
+
+
 # ---------------------------------------------------------------------------
 # Canonicalization for header hash (Section 6.2)
 # ---------------------------------------------------------------------------
@@ -359,11 +370,24 @@ def build_message_instance_from_hashes(headers: list[bytes],
         f"{alg}:{b64(compute_header_hash(headers, alg))}:{b64(body_hash)}"
         for alg, body_hash in body_hashes.items()
     )
-    value = f"m={version}; h={sets}"
-    if recipe is not None:
-        value += f"; r={b64json(_lowercase_recipe_keys(recipe))}"
-    value += ";"
-    return f"Message-Instance: {value}"
+    def field(recipe):
+        value = f"m={version}; h={sets}"
+        if recipe is not None:
+            value += f"; r={b64json(_lowercase_recipe_keys(recipe))}"
+        return f"Message-Instance: {value};"
+
+    # Local limit: the field as emitted (name included, no final CRLF) is at
+    # most MAX_FIELD_LENGTH octets.  Over it, a body diff Recipe gives way to
+    # the null body Recipe, as when the diff is over the literal-line cap;
+    # header Recipes alone over it cannot be made smaller.
+    mi = field(recipe)
+    if len(mi.encode("utf-8")) > MAX_FIELD_LENGTH and isinstance(
+            recipe, dict) and isinstance(recipe.get("b"), list):
+        mi = field({**recipe, "b": None})
+    if len(mi.encode("utf-8")) > MAX_FIELD_LENGTH:
+        raise ValueError(f"Message-Instance would be longer than "
+                         f"{MAX_FIELD_LENGTH} octets")
+    return mi
 
 
 def _lowercase_recipe_keys(recipe):
@@ -823,6 +847,13 @@ def _get_seq_from_sig(hdr: str) -> int:
 MAX_CHAIN_LENGTH = 32
 # The largest number an i= or m= may be written as (at most two digits).
 MAX_CHAIN_NUMBER = 99
+
+# Local limits, our policy rather than the draft's (2026-12-11):
+# no header field longer than MAX_FIELD_LENGTH octets (field_too_long()), and
+# no rt= naming more than MAX_RECIPIENTS addresses.  The verifier gives a
+# PERMERROR for either; the signer refuses to sign or emit one.
+MAX_FIELD_LENGTH = 65536
+MAX_RECIPIENTS = 100
 
 
 def _is_ascii_digits(v: str) -> bool:
@@ -1303,6 +1334,12 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
     # refused first, chain or no chain, gate or no gate.
     if malformed_header(headers):
         raise SigningRefused(f"not signing: {MALFORMED_HEADER}")
+    # Local limits: no field over MAX_FIELD_LENGTH octets, no rt= over
+    # MAX_RECIPIENTS addresses (an nd= hop carries no rt=).
+    if field_too_long(headers):
+        raise SigningRefused(f"not signing: {FIELD_TOO_LONG}")
+    if not next_domain and len(rcptto or []) > MAX_RECIPIENTS:
+        raise SigningRefused(f"not signing: more than {MAX_RECIPIENTS} recipients")
 
     private_key, algorithm = load_private_key(keyfile)
 
@@ -1368,6 +1405,10 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
         timestamp=timestamp,
         next_domain=next_domain, flags=flags, exploded=exploded,
     )
+    # The field as it will be sent: name included, final CRLF not.
+    if len(sig_hdr.encode("utf-8")) > MAX_FIELD_LENGTH:
+        raise SigningRefused(f"not signing: DKIM2-Signature would be longer "
+                             f"than {MAX_FIELD_LENGTH} octets")
     return [sig_hdr] if mi_hdr is None else [sig_hdr, mi_hdr]
 
 

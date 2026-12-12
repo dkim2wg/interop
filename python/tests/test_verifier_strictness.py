@@ -121,8 +121,9 @@ def test_unknown_item_in_another_group_good_item_passes_one_lookup(lookups):
 
 def test_many_unknown_items_are_over_the_limit(lookups):
     # -07 let 4000 unknown items cost one lookup; -08 caps an s= tag at 8
-    # items (contract D3, local limit), before any key is fetched.
-    items = [(f"x{n}", f"alg{n}", "AAAA") for n in range(4000)]
+    # items (contract D3, local limit), before any key is fetched.  1000
+    # here: 4000 would now trip the 64 KB field limit first.
+    items = [(f"x{n}", f"alg{n}", "AAAA") for n in range(1000)]
     items.append(("sel1", "rsa-sha256", "SIGN:sel1"))
     r = verify(make(items))
     assert r.message == "PERMERROR: DKIM2-Signature i=1 has more than 8 signatures", r

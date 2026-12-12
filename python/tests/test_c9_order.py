@@ -78,6 +78,16 @@ EXPECT = {
     # CVE-2026-129847: a header line that is not a field is in no header
     # hash, so it comes before everything, the chain's structure included.
     "multi-malformed-header-instance-gap": "PERMERROR: malformed header field",
+    # Local limit (MAX_FIELD_LENGTH): straight after the malformed check.
+    "multi-header-field-too-long-instance-gap": "PERMERROR: header field too long",
+    "multi-malformed-header-field-too-long": "PERMERROR: malformed header field",
+    # Local limit (MAX_RECIPIENTS): after the signature's syntax and its
+    # exploded flag, before the duplicate Selector.
+    "multi-recipients-bad-s-value": "PERMERROR: DKIM2-Signature i=1 syntax error",
+    "multi-recipients-exploded-i1":
+        "PERMERROR: DKIM2-Signature i=1 has an exploded flag",
+    "multi-recipients-dup-selector":
+        "PERMERROR: DKIM2-Signature i=1 has more than 100 recipients",
 }
 
 
@@ -186,7 +196,9 @@ def test_timestamp_of_5000_digits_is_from_the_future():
 
 
 def test_deeply_nested_recipe_is_invalid_json():
-    deep = base64.b64encode(b"[" * 200000 + b"]" * 200000).decode()
+    # 20000 deep: far past any JSON parser's nesting, yet the field stays
+    # under the 64 KB field limit (which would otherwise be reported first).
+    deep = base64.b64encode(b"[" * 20000 + b"]" * 20000).decode()
     msg = bnv.build_positive_control()
     head, sep, body = msg.partition(b"\r\n\r\n")
     head = head.replace(b"Message-Instance: m=1;",
