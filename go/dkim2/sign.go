@@ -51,6 +51,14 @@ func Sign(r io.Reader, w io.Writer, key crypto.PrivateKey, opts SignOptions) err
 	if malformedHeader(headers) {
 		return fmt.Errorf("not signing: malformed header field")
 	}
+	// The local limits (MaxFieldLength, MaxRecipients): a verifier would
+	// PERMERROR on what this signs.
+	if fieldTooLong(headers) {
+		return fmt.Errorf("not signing: header field too long")
+	}
+	if len(opts.RcptTo) > MaxRecipients {
+		return fmt.Errorf("not signing: more than %d recipients", MaxRecipients)
+	}
 
 	// Out-of-range i=/m= are refused even with the gate bypassed: the next
 	// i= and m= are computed from them below.
@@ -159,7 +167,9 @@ func Sign(r io.Reader, w io.Writer, key crypto.PrivateKey, opts SignOptions) err
 			Version: miVersion,
 			Hashes:  newHashes,
 		}
-		newMIStr = newMI.String()
+		if newMIStr, err = newMI.Field(); err != nil {
+			return fmt.Errorf("not signing: %w", err)
+		}
 	}
 
 	// 6. Determine algorithm from key type.
@@ -221,6 +231,11 @@ func Sign(r io.Reader, w io.Writer, key crypto.PrivateKey, opts SignOptions) err
 		opts.Selector+":"+algorithm+":"+sigB64+";", 1)
 	if completeSig == incomplete {
 		return fmt.Errorf("sign: s= placeholder %q not found in incomplete sig", target)
+	}
+
+	// The field as it is sent (unfolded, no final CRLF).
+	if len(completeSig) > MaxFieldLength {
+		return fmt.Errorf("not signing: DKIM2-Signature would be longer than %d octets", MaxFieldLength)
 	}
 
 	// 12. Write: complete sig + new MI + original headers + body.

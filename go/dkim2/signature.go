@@ -60,6 +60,33 @@ type SigItem struct {
 // can cost a key lookup and a verification).
 const MaxSignatureItems = 8
 
+// MaxFieldLength is the most octets one header field may have, from the
+// first octet of its name through the last octet of its last line (folds
+// included, the CRLF that ends it not).  MaxRecipients is the most
+// addresses one rt= may hold.  Both are local policy, not the draft's: a
+// verifier PERMERRORs on a message over them, and the signer refuses.
+const (
+	MaxFieldLength = 65536
+	MaxRecipients  = 100
+)
+
+// fieldTooLong reports whether any of headers is longer than
+// MaxFieldLength.  Raw holds the field with CRLF line breaks and its final
+// CRLF.
+func fieldTooLong(headers []Header) bool {
+	for _, h := range headers {
+		if len(h.Raw)-2 > MaxFieldLength {
+			return true
+		}
+	}
+	return false
+}
+
+// ErrFieldTooLong is returned by Verify and VerifyFull, straight after the
+// malformed header check, for a message with a DKIM2 field and a header
+// field over MaxFieldLength.
+var ErrFieldTooLong = errors.New("PERMERROR: header field too long")
+
 // SignOptions carries per-message signing parameters.
 type SignOptions struct {
 	Selector   string

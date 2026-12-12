@@ -176,10 +176,11 @@ func TestStrictA_UnknownItemSkippedBeforeLookup(t *testing.T) {
 }
 
 // Many items stop at the 8-item limit (contract D3), before any lookup.
+// 2000 keeps the field under MaxFieldLength.
 func TestStrictA_ManyUnknownItemsLinear(t *testing.T) {
 	sigLine, miLine, rest := strictSigned(t, 1740000000)
 	var items []string
-	for i := 0; i < 4000; i++ {
+	for i := 0; i < 2000; i++ {
 		items = append(items, fmt.Sprintf("u%d:future-alg-%d:AAAA", i, i))
 	}
 	items = append(items, "sel1:rsa-sha256:{SIG}")

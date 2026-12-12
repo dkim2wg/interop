@@ -75,6 +75,11 @@ func chainOf(headers []Header, opts ...VerifyOptions) (*chainShape, error) {
 	if malformedHeader(headers) {
 		return nil, ErrMalformedHeader
 	}
+	// Then the local field-length limit, still before every structure
+	// check and key lookup.
+	if fieldTooLong(headers) {
+		return nil, ErrFieldTooLong
+	}
 	cs, err := chainStructure(mis, sigs, len(opts) > 0 && opts[0].Outbound)
 	if err != nil {
 		return nil, err
@@ -436,6 +441,12 @@ func sigFieldError(sig *DKIM2Signature, top int) error {
 				return errors.New("PERMERROR: DKIM2-Signature i=1 has an exploded flag")
 			}
 		}
+	}
+	// The local recipient limit: after every syntax and missing-tag error
+	// and the exploded flag, before the duplicate-selector rule and the
+	// 8-item limit (and so before any key is fetched).
+	if len(sig.RcptTo) > MaxRecipients {
+		return fmt.Errorf("PERMERROR: DKIM2-Signature i=%d has more than %d recipients", sig.Sequence, MaxRecipients)
 	}
 	if dupErrs := checkSignatureDuplicates(sig.Sigs, sig.Sequence); len(dupErrs) > 0 {
 		return errors.New(dupErrs[0])

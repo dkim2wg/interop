@@ -386,3 +386,26 @@ func (mi *MessageInstance) String() string {
 	}
 	return s
 }
+
+// Field is the Message-Instance field as it will be emitted (String), held
+// to the local MaxFieldLength.  Over it, a body diff Recipe is replaced by
+// the null body Recipe ("b": null), as when the diff exceeds
+// MaxRecipeLiterals; mi.Recipe then points at that new Recipe (the
+// caller's is not changed).  Still over it -- header Recipes alone -- is
+// an error.
+func (mi *MessageInstance) Field() (string, error) {
+	s := mi.String()
+	if len(s) <= MaxFieldLength {
+		return s, nil
+	}
+	if r := mi.Recipe; r != nil && r.Body != nil && !r.BodyNull {
+		nr := *r
+		nr.Body, nr.BodyNull = nil, true
+		mi.Recipe = &nr
+		if s = mi.String(); len(s) <= MaxFieldLength {
+			return s, nil
+		}
+		mi.Recipe = r
+	}
+	return "", fmt.Errorf("Message-Instance would be longer than %d octets", MaxFieldLength)
+}

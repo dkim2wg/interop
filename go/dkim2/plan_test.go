@@ -390,7 +390,9 @@ func planCases() []planCase {
 		{name: "m=01", m01: true, levels: []planLevel{
 			{h, "a\r\n", ""},
 			{h, "a\r\nfoot\r\n", `{"b":[{"c":[1,1]}]}`}}},
-		{name: "literal line too long to hash", want: "token too long", levels: []planLevel{
+		// A 1 MB literal puts the Message-Instance over MaxFieldLength,
+		// which is now refused before any walk could reach the line.
+		{name: "literal line too long to hash", want: "PERMERROR: header field too long", levels: []planLevel{
 			{h, big + "\r\n", ""},
 			{h, "a\r\n", `{"b":[{"d":["` + big + `"]}]}`}}},
 		{name: "body line too long to hash", want: "body hash: bufio.Scanner: token too long", levels: []planLevel{
