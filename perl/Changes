@@ -1,5 +1,26 @@
 Revision history for Mail::DKIM2
 
+0.37    2026-12-11
+        Security: two faults reported against 0.36 (CPAN, 2026-12-10),
+        siblings of the split_tag_list trim fixed in 0.35.
+        - CVE-2026-130878: Signature's s= item parse matched with lazy
+          captures followed by FWS, quadratic in one run of FWS (16000
+          folds: ~2 s), in syntax_error, before any key was fetched.
+          Split on the first two colons and trimmed now.
+        - CVE-2026-130879: Key::_leading_v read a TXT record's v= the same
+          way, quadratic in a run of WSP in a record any signer's zone can
+          serve (20000 spaces: ~3 s), outside the lookup budget. Read to
+          the first ";" and trimmed now.
+        Same class, found in the sweep after: trims written as one
+        alternation (s/\A\s+|\s+\z//g) are quadratic in an inner run of
+        white space; split into two everywhere (Address::domain_of,
+        from_mailbox, from_refusal_note, the Verifier's envelope compare,
+        Split's To/Cc tokens, the Reflector, dkim2-milter's header strip).
+        Reflector's _addr_domain is linear too.
+        Nothing accepted or rejected changes: t/security-0.37.t holds each
+        new parse to the old regex over every short input.
+        - New Util::trim_wsp, the linear trim (was Key::_trim_wsp).
+
 0.36    2026-11-28
         dkim2-milter, from an originating host's report (thanks, Al
         Iverson):

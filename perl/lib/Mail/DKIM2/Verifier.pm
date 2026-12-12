@@ -2,7 +2,7 @@ package Mail::DKIM2::Verifier;
 use strict;
 use warnings;
 
-our $VERSION = '0.36';
+our $VERSION = '0.37';
 
 use base 'Mail::DKIM2::HeaderParser';
 use MIME::Base64 qw(decode_base64);
@@ -86,7 +86,8 @@ sub init {
 # the local-part exactly as written, the domain without regard to case.
 sub _envelope_key {
     my ($addr) = @_;
-    (my $a = $addr // '') =~ s/\A\s+|\s+\z//g;
+    (my $a = $addr // '') =~ s/\A\s+//;
+    $a =~ s/\s+\z//;
     $a =~ s/\A<(.*)>\z/$1/s;
     my $at = rindex($a, '@');
     $a = substr($a, 0, $at) . lc substr($a, $at) if $at >= 0;
