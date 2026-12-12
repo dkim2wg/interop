@@ -12,7 +12,7 @@ use Scalar::Util ();
 
 use Mail::DKIM2::Key ();
 use Mail::DKIM2::Util ();
-use Mail::DKIM2::Common qw(MAX_SIGNATURE_ITEMS combine_sets FUTURE_LIMIT EXPIRY);
+use Mail::DKIM2::Common qw(MAX_SIGNATURE_ITEMS MAX_RECIPIENTS combine_sets FUTURE_LIMIT EXPIRY);
 use Mail::DKIM2::Address qw(domain_of to_alabel relaxed_domain_match);
 use Mail::DKIM2::Canon qw(build_signing_input check_ignore_prefixes);
 use Mail::DKIM2::Signature;
@@ -239,12 +239,14 @@ sub finish_header {
 # Before any of that: a header section holding a line that is not a field
 # (HeaderParser::malformed_header). No instance hashed that line, so no
 # result about the message can stand. A message with no DKIM2 field is
-# still 'none': there is no DKIM2 result to give.
+# still 'none': there is no DKIM2 result to give. Then a field over
+# MAX_FIELD_LENGTH octets (HeaderParser::long_header), on the same terms.
 sub _structure_error {
     my ($self) = @_;
-    return 'PERMERROR: malformed header field'
-        if $self->malformed_header
-        && (%{$self->{_dk2_headers}} || %{$self->{_mi_headers}});
+    if (%{$self->{_dk2_headers}} || %{$self->{_mi_headers}}) {
+        return 'PERMERROR: malformed header field' if $self->malformed_header;
+        return 'PERMERROR: header field too long'  if $self->long_header;
+    }
     return $self->{_chain}->structure_error(
         Signatures    => $self->{InstancesOnly} ? 0 : 1,
         AllowUnsigned => ($self->{AllowUnsignedMI} || $self->{MidProcess}) ? 1 : 0);
@@ -651,7 +653,8 @@ sub _check_sig_field {
     my $mf_raw = $signature->mail_from;
     return $self->_error(permerror => "DKIM2-Signature i=$i syntax error")
         if defined $mf_raw && length $mf_raw && $mf_raw !~ /^<.*>$/s;
-    for my $r (@{ $signature->rcpt_to || [] }) {
+    my $rcpts = $signature->rcpt_to || [];
+    for my $r (@$rcpts) {
         return $self->_error(permerror => "DKIM2-Signature i=$i syntax error")
             unless defined $r && $r =~ /^<.*>$/s;
     }
@@ -666,6 +669,12 @@ sub _check_sig_field {
         return $self->_error(permerror => "DKIM2-Signature i=$i syntax error")
             unless Mail::DKIM2::Util::is_base64string($signature->signature_value($idx) // '');
     }
+    # Local policy (MAX_RECIPIENTS): after every syntax error, the tag
+    # checks and the exploded flag; before the duplicate Selector, the item
+    # limit and any key fetch -- the same place in every implementation.
+    return $self->_error(permerror => "DKIM2-Signature i=$i has more than "
+        . MAX_RECIPIENTS . " recipients")
+        if @$rcpts > MAX_RECIPIENTS;
     # -09 section 10.9: a duplicate Selector within this signature's s=
     # tag, in any group -- after the values' syntax, before the item limit
     # (contract D2/D3), and before any DNS lookup or crypto work.

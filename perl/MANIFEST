@@ -116,6 +116,7 @@ t/lib/DKIM2TestKeys.pm
 t/lib/MockAuthMilter.pm
 t/lib/Spec07Fixture.pm
 t/lib/UndoWalkVerifier.pm
+t/limits.t
 t/load-private-key-data.t
 t/malformed-content-type.t
 t/mf-rt-brackets.t

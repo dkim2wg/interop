@@ -110,7 +110,7 @@ there is one code path and no re-serialisation of a parsed signature.
   and `use Mail::DKIM2::Common qw(X)` still work (`t/common-facade.t` pins
   that). New code in `lib/` and `bin/` uses the owning module; a new
   function goes in the module for its subject, not in `Common`.
-- `Util` — `check_options`, `is_base64string`. The leaf modules above must
+- `Util` — `check_options`, `is_base64string`, `trim_wsp` (the linear trim: never trim with a lazy capture before WSP, or with one alternation). The leaf modules above must
   not `use Mail::DKIM2::Common` (it uses them).
 - `MessageInstance->calculate/verify/undo/chain_verifies` still run on
   Email::MIME (with two methods patched into Email::Simple::Header); they

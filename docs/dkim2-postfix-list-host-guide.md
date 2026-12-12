@@ -686,6 +686,7 @@ signing key for`. Mailman: `mailman.log`, silent unless something is wrong (step
 | `permerror Message-Instance m=2 is not signed` | The list stamped `m=2` but no signature was added over it: the copy did not go through the signing listener | Point the list manager's submission at `127.0.0.1:10587` (steps 7 and 8) |
 | Bounces go out unsigned; Postfix logs a 30 second milter timeout on `MAIL FROM:<>` | Sendmail::PMilter older than 1.28 | `cpanm Sendmail::PMilter`, restart the milters (step 5a) |
 | Every subscriber's address visible in `rt=` | Many recipients per transaction | `max_recipients: 1` / `nrcpt 1`, or the split gateway (step 6) |
+| Copies go out unsigned, milter logs "more than 100 recipients" | More than 100 recipients in one transaction (`rt=` is capped at 100; every verifier refuses more) | `max_recipients: 1` / `nrcpt 1` |
 
 ## 11. What this guide does not cover
 
