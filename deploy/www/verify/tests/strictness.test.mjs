@@ -124,9 +124,11 @@ test('A: sel2:future-alg:AAAA,sel1:rsa-sha256:<good> is "algorithm unknown" (-08
   assert.deepEqual(calls, ['rsa']);
 });
 
-test('A: 4000 distinct unknown items plus one good item: more than 8, before any lookup', async () => {
+test('A: 2000 distinct unknown items plus one good item: more than 8, before any lookup', async () => {
   const items = [];
-  for (let n = 0; n < 4000; n++) items.push({ sel: `s${n}`, alg: `future-${n}`, sig: 'AAAA', sep: '|' });
+  // 2000, so the field stays under MAX_FIELD_LENGTH (a longer one is
+  // "header field too long" before any s= check: limits.test.mjs).
+  for (let n = 0; n < 2000; n++) items.push({ sel: `s${n}`, alg: `future-${n}`, sig: 'AAAA', sep: '|' });
   items.push({ sel: 'rsa', alg: 'rsa-sha256', key: 'rsa', sep: '|' });
   const raw = await signed({ items });
   const calls = [];

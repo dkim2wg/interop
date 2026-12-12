@@ -1,5 +1,5 @@
 // DKIM2 verification orchestrator per draft-ietf-dkim-dkim2-spec-09 §13/§14. Built from spec.
-import { parseMessage, collectLevels, parseTagList, parseHashSets, MAX_CHAIN_LENGTH, BASE64, trimWsp } from './parse.js';
+import { parseMessage, collectLevels, parseTagList, parseHashSets, MAX_CHAIN_LENGTH, MAX_FIELD_LENGTH, MAX_RECIPIENTS, BASE64, trimWsp } from './parse.js';
 import { canonBody, canonHeaderHash, isUnsignedHeader, signingInput } from './canon.js';
 import { sha256Bytes, sha256B64, verifyRsa, verifyEd25519, HASH_ALGS, hashB64 } from './crypto.js';
 import { fetchKey as dohFetchKey, fetchPolicy as dohFetchPolicy, evaluatePolicy, keyName, DEFINITIVE_KEY_ERRORS } from './doh.js';
@@ -278,6 +278,15 @@ async function verifyOnce(raw, opts = {}) {
   // other check, the chain's structure included (CVE-2026-129847; as
   // Mail::DKIM2's Verifier _structure_error).
   if (malformedHeader) return failed(['PERMERROR: malformed header field'], []);
+
+  // Local policy (MAX_FIELD_LENGTH): any header field longer than this,
+  // whatever its name, is refused next, before the chain's structure and
+  // any key lookup. The headers are binary strings (one code unit per
+  // octet) and raw ends with the CRLF that ends the field, which does not
+  // count.
+  if (headers.some((f) => f.raw.length - 2 > MAX_FIELD_LENGTH)) {
+    return failed(['PERMERROR: header field too long'], []);
+  }
 
   const miNums = Object.keys(instances).map(Number).sort((a, b) => a - b);
   const sigNums = Object.keys(signatures).map(Number).sort((a, b) => a - b);
@@ -624,7 +633,8 @@ function instanceContent(mi, m) {
 // missing or unexpected tags, then its tag values, then its s= (§10.9: the
 // items parse, every item's value a base64string), then an exploded flag
 // at i=1 (§12.5, contract E6), then no Selector twice and no more than
-// MAX_SIGNATURES items. Returns the PERMERROR text, or
+// MAX_SIGNATURES items; no more than MAX_RECIPIENTS rt= addresses is
+// checked just before the duplicates. Returns the PERMERROR text, or
 // null with the decoded mf=/rt= (s.mf, s.rts) and s= items (s.sets) kept
 // on the signature for the checks that follow.
 function signatureContentError(s, i) {
@@ -657,6 +667,10 @@ function signatureContentError(s, i) {
   // flag (f= is a "," list; parseTagList has removed its WSP). A header
   // well-formedness check, so before any key is fetched.
   if (i === 1 && 'f' in s.map && s.map.f.split(',').includes('exploded')) return `${who} has an exploded flag`;
+  // Local policy (MAX_RECIPIENTS): after every syntax error and the
+  // exploded flag, before the duplicates and the item limit -- the same
+  // place in every implementation -- and before any key is looked up.
+  if (s.rts && s.rts.length > MAX_RECIPIENTS) return `${who} has more than ${MAX_RECIPIENTS} recipients`;
   const dupErrors = checkSignatureDuplicates(s.sets, i);
   if (dupErrors.length) return dupErrors[0];
   return null;

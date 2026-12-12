@@ -231,6 +231,13 @@ export const MAX_CHAIN_LENGTH = 32;
 // The largest number an i= or m= may be written as (at most two digits).
 // Anything bigger is out of range before it is ever a chain number.
 export const MAX_CHAIN_NUMBER = 99;
+// Local policy, not the draft's: the longest a header field may be, in
+// octets from the first of its name through the last of its last line
+// (folding included, the CRLF that ends it not), in a message with any
+// DKIM2 field ...
+export const MAX_FIELD_LENGTH = 65536;
+// ... and the most addresses one DKIM2-Signature rt= may hold.
+export const MAX_RECIPIENTS = 100;
 
 // The PERMERROR summary for an i= or m= value that is not a chain number, or
 // null. A value must be 1*DIGIT (ASCII): parseInt would take the digit prefix
