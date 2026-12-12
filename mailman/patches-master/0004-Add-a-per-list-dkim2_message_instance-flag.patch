@@ -101,10 +101,10 @@ index 328be6820..777ce55eb 100644
  Other
  -----
 diff --git a/src/mailman/handlers/message_instance.py b/src/mailman/handlers/message_instance.py
-index 466298267..ad2556b13 100644
+index 446608eb3..eb44a7236 100644
 --- a/src/mailman/handlers/message_instance.py
 +++ b/src/mailman/handlers/message_instance.py
-@@ -726,7 +726,7 @@ def instances_enabled(mlist=None):
+@@ -736,7 +736,7 @@ def instances_enabled(mlist=None):
      """Is Message-Instance support enabled, for the site and the list?"""
      if not as_boolean(config.mta.message_instance):
          return False

@@ -42,9 +42,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/mailman/handlers/decorate.py              |   15 +-
  src/mailman/handlers/dmarc.py                 |   45 +
  .../handlers/docs/message-instance.rst        |   96 +
- src/mailman/handlers/message_instance.py      | 1063 ++++++
+ src/mailman/handlers/message_instance.py      | 1086 ++++++
  src/mailman/handlers/tests/test_decorate.py   |   88 +
- .../handlers/tests/test_message_instance.py   | 3129 +++++++++++++++++
+ .../handlers/tests/test_message_instance.py   | 3208 +++++++++++++++++
  src/mailman/mta/bulk.py                       |    5 +-
  src/mailman/mta/deliver.py                    |    5 +-
  src/mailman/mta/message_instance.py           |   31 +
@@ -53,7 +53,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/mailman/runners/lmtp.py                   |    8 +
  src/mailman/runners/tests/test_lmtp.py        |   89 +-
  src/mailman/testing/message_instance.py       |  374 ++
- 17 files changed, 5034 insertions(+), 5 deletions(-)
+ 17 files changed, 5136 insertions(+), 5 deletions(-)
  create mode 100644 src/mailman/handlers/docs/message-instance.rst
  create mode 100644 src/mailman/handlers/message_instance.py
  create mode 100644 src/mailman/handlers/tests/test_message_instance.py
@@ -429,10 +429,10 @@ index 000000000..d6061f054
 +snapshot, so that copy gets no instance of its own.
 diff --git a/src/mailman/handlers/message_instance.py b/src/mailman/handlers/message_instance.py
 new file mode 100644
-index 000000000..466298267
+index 000000000..446608eb3
 --- /dev/null
 +++ b/src/mailman/handlers/message_instance.py
-@@ -0,0 +1,1063 @@
+@@ -0,0 +1,1086 @@
 +# Copyright (C) 2026 by the Free Software Foundation, Inc.
 +#
 +# This file is part of GNU Mailman.
@@ -860,6 +860,16 @@ index 000000000..466298267
 +
 +# The body Recipe when the previous body cannot be rebuilt; "b": null.
 +NULL_BODY_RECIPE = object()
++
++# The longest header field a DKIM2 verifier accepts, in octets from the
++# start of its name to the end of its last line (a local limit every
++# implementation shares).  An instance whose Recipe would make it longer
++# gives up its body Recipe for the null one.
++MAX_FIELD_LENGTH = 65536
++
++
++def _instance_too_long(value):
++    return len('Message-Instance: ') + len(value) > MAX_FIELD_LENGTH
 +
 +
 +def _flatten(msg):
@@ -1486,10 +1496,23 @@ index 000000000..466298267
 +            else:
 +                header_recipe = compute_header_recipe(
 +                    collect_headers(msg), previous)
-+        hcount, hnames = _get_hashed_headers(msg)
 +        version = get_max_instance_version(msg) + 1
 +        value = build_instance_value(
 +            version, h_hash, b_hash, header_recipe, body_recipe)
++        if _instance_too_long(value) and body_recipe is not None:
++            body_recipe = NULL_BODY_RECIPE
++            value = build_instance_value(
++                version, h_hash, b_hash, header_recipe, body_recipe)
++        if _instance_too_long(value):
++            # Header Recipes alone: there is no null header Recipe, so as
++            # for a change the log did not see.
++            log.error('Message-Instance would be longer than %d octets',
++                      MAX_FIELD_LENGTH)
++            if snapshot['version'] > 0:
++                return
++            value = build_instance_value(
++                version, h_hash, b_hash, None, body_recipe)
++        hcount, hnames = _get_hashed_headers(msg)
 +        msg.prepend_header('Message-Instance', value)
 +        msg.prepend_header('X-DKIM2-Info', _dkim2_info(
 +            'mi-m={}'.format(version),
@@ -1601,10 +1624,10 @@ index 5a895ebf3..049cf78c7 100644
 +        self.assertNotIn('dkim2-decoration', msgdata)
 diff --git a/src/mailman/handlers/tests/test_message_instance.py b/src/mailman/handlers/tests/test_message_instance.py
 new file mode 100644
-index 000000000..45fafb2b3
+index 000000000..f1fff9bb2
 --- /dev/null
 +++ b/src/mailman/handlers/tests/test_message_instance.py
-@@ -0,0 +1,3129 @@
+@@ -0,0 +1,3208 @@
 +# Copyright (C) 2026 by the Free Software Foundation, Inc.
 +#
 +# This file is part of GNU Mailman.
@@ -4734,6 +4757,85 @@ index 000000000..45fafb2b3
 +                                 msg.dkim2_arrival['header_hash'])
 +                self.assertEqual(compute_body_hash(wire),
 +                                 msg.dkim2_arrival['body_hash'])
++
++
++class TestInstanceFieldLimit(unittest.TestCase):
++    """No Message-Instance field over 65536 octets: every DKIM2 verifier
++    refuses a message with a longer header field.  A body Recipe that
++    makes it longer becomes the null one; header Recipes cannot, so then
++    the post is treated as when the header log cannot rebuild it."""
++
++    layer = ConfigLayer
++
++    def setUp(self):
++        self._mlist = create_list('ant@example.com')
++        resources = ExitStack()
++        self.addCleanup(resources.close)
++        resources.enter_context(configuration('mta', message_instance='yes'))
++        self._ingress = config.handlers['message-instance-ingress']
++        self._egress = config.handlers['message-instance-egress']
++
++    HEAD = (b'From: anne@example.com\r\nTo: ant@example.com\r\n'
++            b'Message-ID: <limit>\r\nSubject: hello\r\n')
++
++    def _arrive(self, raw, signed=False):
++        if signed:
++            h = compute_header_hash_raw(raw)
++            b = compute_body_hash_raw(raw)
++            raw = (b'DKIM2-Signature: i=1; m=1; d=example.com\r\n'
++                   b'Message-Instance: '
++                   + build_instance_value(1, h, b).encode() + b'\r\n'
++                   + raw)
++        msg = _arrive(_msg_from_bytes(raw), raw)
++        msgdata = {}
++        self._ingress.process(self._mlist, msg, msgdata)
++        return msg, msgdata
++
++    def _field_lengths(self, msg):
++        return [len('Message-Instance: ') + len(str(v))
++                for v in msg.get_all('message-instance', [])]
++
++    def test_from_lines_over_the_limit_give_the_null_body_recipe(self):
++        # Every "From " line is a literal in the body Recipe (smtplib
++        # escapes it): 2000 of them are far more than 64 KB.
++        body = b''.join(b'From line %d of a long mbox-ish post here\r\n' % i
++                        for i in range(2000))
++        msg, msgdata = self._arrive(self.HEAD + b'\r\n' + body, signed=True)
++        msg.replace_header('Subject', '[Ant] hello')
++        self._egress.process(self._mlist, msg, msgdata)
++        recipe = _recipe_at(msg, 2)
++        self.assertIsNotNone(recipe)
++        self.assertIsNone(recipe['b'])
++        self.assertEqual(recipe['h']['subject'], [{'d': ['hello']}])
++        self.assertLessEqual(max(self._field_lengths(msg)), 65536)
++
++    def test_few_from_lines_keep_their_recipe(self):
++        body = b''.join(b'From line %d\r\n' % i for i in range(10))
++        msg, msgdata = self._arrive(self.HEAD + b'\r\n' + body, signed=True)
++        msg.replace_header('Subject', '[Ant] hello')
++        self._egress.process(self._mlist, msg, msgdata)
++        self.assertIsNotNone(_recipe_at(msg, 2)['b'])
++
++    def _many_comments(self):
++        return self.HEAD + b''.join(
++            b'Comments: %d %s\r\n' % (i, b'c' * 1000) for i in range(80)
++            ) + b'\r\nHello.\r\n'
++
++    def test_signed_post_header_recipe_over_the_limit_adds_no_instance(self):
++        msg, msgdata = self._arrive(self._many_comments(), signed=True)
++        del msg['comments']
++        with self.assertLogs('mailman.dkim2', 'ERROR'):
++            self._egress.process(self._mlist, msg, msgdata)
++        self.assertEqual(get_max_instance_version(msg), 1)
++
++    def test_unsigned_post_header_recipe_over_the_limit_is_omitted(self):
++        msg, msgdata = self._arrive(self._many_comments())
++        del msg['comments']
++        with self.assertLogs('mailman.dkim2', 'ERROR'):
++            self._egress.process(self._mlist, msg, msgdata)
++        self.assertEqual(get_max_instance_version(msg), 1)
++        self.assertNotIn('h', _recipe_at(msg, 1) or {})
++        self.assertLessEqual(max(self._field_lengths(msg)), 65536)
 diff --git a/src/mailman/mta/bulk.py b/src/mailman/mta/bulk.py
 index 5ac143aec..2e1f68695 100644
 --- a/src/mailman/mta/bulk.py
