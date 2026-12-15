@@ -1,0 +1,9 @@
+{
+  "name": "SocketLabs (Infobip)",
+  "url": "https://www.socketlabs.com/",
+  "kind": "sender platform",
+  "signs": true,
+  "verifies": true,
+  "since": "2026-10",
+  "notes": "SocketLabs validates and extends DKIM2 chains on customer-submitted mail. During interop, outbound signing is enabled on a per-destination basis. To receive DKIM2-signed messages, contact postmaster@socketlabs.com to enable signing for your MX."
+}
