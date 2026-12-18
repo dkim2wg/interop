@@ -635,6 +635,11 @@ for my $c (
     my $verify_handler = run_inbound_verify($signed_msg, $snapshot_dir);
     my $modified = $signed_msg;
     $modified =~ s/(\r\n\r\n)[^\r\n]+/${1}A rewritten first body line/ or die;
+    # -11 section 11.2: a hop that records a real body Recipe changes From
+    # too; with a Null Recipe it may keep it.
+    if ($want eq 'diff') {
+        $modified =~ s/^From:[^\r]*(?:\r\n[ \t][^\r]*)*/From: Bron via forwarder <forwarder\@test2.dkim2.com>/mi or die;
+    }
     my (undef, $mock) = run_outbound_sign(with_token($modified, $verify_handler), $snapshot_dir, %extra);
     my @dk2 = grep { $_->{field} eq 'DKIM2-Signature' } @{$mock->{pre_headers}};
     my ($mi) = grep { $_->{field} eq 'Message-Instance' } @{$mock->{pre_headers}};

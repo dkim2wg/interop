@@ -1075,9 +1075,10 @@ Mail delivered locally on this box (the capture Maildir, reflector input)
 still carries the port-25 milter's token; it means nothing outside this
 host.
 
-A subscriber copy of a DKIM2-signed post carries `m=1` (sender), `m=2` (the
-wrap, `X-DKIM2-Info: ... action=wrap-single-part;`), `m=3` (the list, from
-the snapshot diff) and `i=2` (`d=dkim2.com`). Smoke test:
+A subscriber copy of a DKIM2-signed post carries `m=1` (sender), one `m=2`
+(the wrap and the list's changes, From rewrite included, from the snapshot
+diff; `X-DKIM2-Info: ... action=restarted-unsigned-mi=m=2;` records the wrap
+instance it replaced) and `i=2` (`d=dkim2.com`). Smoke test:
 `bash deploy/dkim2-list-smoke.sh dkim2stock@mailman.dkim2.com dkim2test@sympa.dkim2.com`.
 `dkim2stockcorpus@` is the third list of `deploy/dkim2-corpus-inject.sh`.
 

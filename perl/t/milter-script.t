@@ -887,6 +887,14 @@ sub stock_decorate {
     my $rv = verify($out);
     is($rv->result, 'pass', 'wrap: full chain verifies at a receiver') or diag($rv->result_detail);
     like($rv->result_detail, qr/i=1\.\.2/, 'wrap: both signatures verified');
+
+    # A list that leaves the author's From on a changed body is refused.
+    (my $kept = $decorated) =~ s/^From: [^\r\n]*/From: Author <author\@test1.dkim2.com>/m;
+    my ($v3, $kmods) = run_milter(
+        from => 'list-bounces@test2.dkim2.com', rcpt => ['subscriber@example.org'], message => $kept);
+    is($v3, 'y', 'wrap, From kept: rejected');
+    like(reply_of($kmods), qr/^550 5\.7\.1 not signing: Message-Instance m=2 From header field is unchanged/,
+        'wrap, From kept: 550 says why');
 }
 
 # 2. Unsigned single-part post: m=1 stamped, m=2 wrap; the outbound milter

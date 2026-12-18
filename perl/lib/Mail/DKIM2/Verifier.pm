@@ -435,6 +435,27 @@ sub _verify_from {
         my $d = $dk2_map{$i}{sig}->domain // '';
         return 0 unless $self->_from_pair_authentic($i, $d, @$from);
     }
+
+    # -11 sections 11.2 and 14.8: an instance above m=1 with a Body Recipe
+    # that is not null changes From as well, to one Authentic for the hop
+    # that added it -- the lowest i= whose m= reaches the instance. A From it
+    # kept must already be Authentic for that hop.
+    my $hplan = $self->{_header_plan};
+    my $prev_m = 0;
+    for my $i (sort { $a <=> $b } keys %dk2_map) {
+        my $sig = $dk2_map{$i}{sig};
+        my $m = 0 + ($sig->version // 0);
+        for my $k ($self->{_chain}->body_changes_keeping_from($prev_m, $m)) {
+            my $e = Mail::DKIM2::Address::from_pair_error($sig->domain // '', sub {
+                my ($dom) = @_;
+                return $self->{_policy}{$dom} //= $self->_domain_policy($dom);
+            }, @{ ($hplan && $hplan->values_at($k, 'From')) // [] }) or next;
+            return $self->_error(temperror => "DKIM2-Signature i=$i $e->[1]")
+                if $e->[0] eq 'temperror';
+            return $self->_error(permerror => "Message-Instance m=$k From header field is unchanged");
+        }
+        $prev_m = $m if $m > $prev_m;
+    }
     return 1;
 }
 

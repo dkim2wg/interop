@@ -96,6 +96,21 @@ sub finish_header {
             @{ Mail::DKIM2::HeaderPlan::fields($self->{headers}) });
         $error = "From header field is not Authentic for d=$self->{Domain}" if $e;
     }
+    # -11 section 11.2: an instance of this hop's that changes the body
+    # (not to a Null Recipe) changes From in the same instance, unless the
+    # From it keeps is Authentic for d= already. The From as it was at an
+    # instance below a later From change is not at hand: refused.
+    if (!$error) {
+        my ($k) = $chain->body_changes_keeping_from($chain->covered_m);
+        if (defined $k) {
+            my $later = $chain->instances_changing('From', $k);
+            my $e = $later ? 1 : Mail::DKIM2::Address::from_pair_error($self->{Domain},
+                sub { $self->_parent_policy(@_) },
+                map { $_->[1] } grep { lc $_->[0] eq 'from' }
+                @{ Mail::DKIM2::HeaderPlan::fields($self->{headers}) });
+            $error = "Message-Instance m=$k From header field is unchanged" if $e;
+        }
+    }
     if ($error) {
         # A protocol outcome, not a programming error: reported through
         # result/details like the Verifier's, so a streaming host is not

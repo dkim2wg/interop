@@ -270,6 +270,21 @@ sub instances_changing {
     return @changing;
 }
 
+# body_changes_keeping_from($above, $upto): the m= of every instance with
+# $above < m <= $upto, m=1 excepted, that has a Body Recipe other than the
+# Null Recipe and no header Recipe for From. -11 section 11.2 requires a From
+# change in such an instance. An instance that does not parse is not listed.
+sub body_changes_keeping_from {
+    my ($self, $above, $upto) = @_;
+    $above //= 0;
+    $upto  //= $self->top_instance // 0;
+    my @keeping = grep {
+        my $mi = $_ >= 2 && $_ > $above && $_ <= $upto ? $self->instance($_) : undef;
+        $mi && $mi->changes->{body} eq 'changed' && !$mi->changes_header('From');
+    } $self->instance_numbers;
+    return @keeping;
+}
+
 # --- Whether it is a chain ---
 
 # numbering_error(%opts): the PERMERROR for a chain whose fields cannot be
@@ -457,6 +472,12 @@ C<$upto> (default the top) that has a header Recipe for the field named
 C<$name>: the hops that say they changed it. C<m=1> never counts, and an
 instance that does not parse says nothing. The Signer and the Verifier use
 it to decide which signature answers for a From (-09 section 11).
+
+=head2 body_changes_keeping_from([$above], [$upto])
+
+The C<m=> of every instance in that range (as C<instances_changing>) that
+has a Body Recipe other than the Null Recipe and no header Recipe for
+From (-11 section 11.2). New in 0.38.
 
 =head2 numbering_error(%options)
 

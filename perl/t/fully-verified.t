@@ -43,6 +43,8 @@ sub list_post {
     my $signed = sign_as("Message-Instance: " . $mi->as_string . $EOL . $PLAIN,
         'test1.dkim2.com', 'author@test1.dkim2.com', 'list@test2.dkim2.com');
     (my $mod = $signed) .= "--$EOL" . "footer$EOL";
+    # -11 section 11.2: with a real body Recipe the list changes From too.
+    $mod =~ s/^From: [^\015]*/From: Author via list <list\@test2.dkim2.com>/m unless $null;
     my $mi2 = Mail::DKIM2::MessageInstance->calculate(
         Email::MIME->new($mod), Email::MIME->new($signed));
     $mi2->set_null_body_recipe if $null;

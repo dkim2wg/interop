@@ -60,6 +60,8 @@ sub forwarded_twohop {
     my $prev = Email::MIME->new($h1);
     my $cur  = Email::MIME->new($h1);
     $cur->body_set($cur->body_raw . "-- \r\nforwarder footer\r\n");
+    # -11 section 11.2: a hop that changes the body changes From too.
+    $cur->header_raw_set('From', 'Sender via forwarder <user@test2.dkim2.com>');
     my $mi = Mail::DKIM2::MessageInstance->calculate($cur, $prev);
     $cur->header_raw_prepend('Message-Instance', $mi->as_string);
     my $signer = mk_signer(domain => 'test2.dkim2.com',

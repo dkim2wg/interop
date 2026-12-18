@@ -65,6 +65,8 @@ my $HOP1_TEXT = add_sig(add_mi(message()), %HOP1);
 {
     my $t1 = add_sig(add_mi(message(body => "caf\xE9\r\n")), %HOP1);
     (my $changed = $t1) =~ s/\r\n\r\ncaf\xE9\r\n\z/\r\n\r\nx\r\n/;
+    # -11 section 11.2: the hop that changes the body changes From too.
+    $changed =~ s/^From: [^\r]*/From: list\@example.org/m;
     my $t2 = add_mi($changed, $t1);
     like(recipe_json($t2), qr/"b":\[\{"u":\["Y2Fm6Q=="\]\}\]/,
         'U2: body recipe step is {"u":["Y2Fm6Q=="]}');
@@ -73,6 +75,7 @@ my $HOP1_TEXT = add_sig(add_mi(message()), %HOP1);
     # UTF-8 non-ASCII still goes in "d", and undoes byte-exactly.
     my $n1 = add_sig(add_mi(message(body => "na\xC3\xAFve\r\n")), %HOP1);
     (my $nchanged = $n1) =~ s/\r\n\r\nna\xC3\xAFve\r\n\z/\r\n\r\nx\r\n/;
+    $nchanged =~ s/^From: [^\r]*/From: list\@example.org/m;
     my $n2 = add_mi($nchanged, $n1);
     like(recipe_json($n2), qr/"b":\[\{"d":\["na\xC3\xAFve"\]\}\]/,
         'U2: a UTF-8 body line is a "d" step');

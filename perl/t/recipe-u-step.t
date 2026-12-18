@@ -55,14 +55,15 @@ sub verify_result {
     return ($v->result, $v->details);
 }
 
-# Hop 1 at test1.dkim2.com signs the original; hop 2 at test2.dkim2.com
+# Hop 1 at test1.dkim2.com signs the original; hop 2, in the same domain (so
+# it may change the body and keep From, -11 section 11.2),
 # drops the 8-bit header and body line, records m=2 against what it
 # received, optionally rewrites that m=2 ($mangle), and signs.
 sub two_hops {
     my ($mangle) = @_;
     my $previous = Email::MIME->new(join('',
         "From: sender\@test1.dkim2.com\r\n",
-        "To: list\@test2.dkim2.com\r\n",
+        "To: list\@test1.dkim2.com\r\n",
         "Subject: octets\r\n",
         "Comments: $HDR_BYTES\r\n",
         "Message-ID: <octets\@test1.dkim2.com>\r\n",
@@ -76,7 +77,7 @@ sub two_hops {
     $previous->header_raw_prepend('Message-Instance', $mi1->as_string);
     sign_hop($previous,
         domain => 'test1.dkim2.com', selector => 'sel1',
-        mailfrom => 'sender@test1.dkim2.com', rcptto => ['list@test2.dkim2.com']);
+        mailfrom => 'sender@test1.dkim2.com', rcptto => ['list@test1.dkim2.com']);
 
     my $current = Email::MIME->new($previous->as_string);
     $current->header_raw_set('Comments');
@@ -86,8 +87,8 @@ sub two_hops {
     $mi2_text = $mangle->($mi2_text) if $mangle;
     $current->header_raw_prepend('Message-Instance', $mi2_text);
     sign_hop($current,
-        domain => 'test2.dkim2.com', selector => 'sel2',
-        mailfrom => 'bounces@test2.dkim2.com', rcptto => ['user@test3.dkim2.com']);
+        domain => 'test1.dkim2.com', selector => 'sel2',
+        mailfrom => 'bounces@test1.dkim2.com', rcptto => ['user@test3.dkim2.com']);
     return ($current, $previous, $mi2_text);
 }
 

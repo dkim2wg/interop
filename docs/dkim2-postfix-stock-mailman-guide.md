@@ -94,14 +94,16 @@ part, as they already do for HTML mail. The Recipe for the list's changes
 is a handful of lines plus "copy the body", whatever the post's charset or
 encoding.
 
-The wrap is its own `Message-Instance`, marked
-`X-DKIM2-Info: ... action=wrap-single-part;`, and Mailman's changes are the
-next one, so a post from a DKIM2-signing sender reaches subscribers with
-three: `m=1` (the sender), `m=2` (the wrap), `m=3` (the list). Paste a copy
-into <https://dkim2.com/validate/> to see each step undone on its own. A
-post from a sender that does not sign DKIM2 reaches them with one, `m=1`:
-the signing milter folds the arrival stamp, the wrap and the list's
-changes into it (`X-DKIM2-Info: ... action=restarted-unsigned-mi=m=1,m=2;`).
+The wrap milter records the wrap as a `Message-Instance` of its own, marked
+`X-DKIM2-Info: ... action=wrap-single-part;`. The signing milter replaces it
+with one instance for the wrap and Mailman's changes together: a body
+change and the From change that has to come with it must be in the same
+`Message-Instance` (-11 §11.2). A post from a DKIM2-signing sender reaches
+subscribers with two: `m=1` (the sender) and `m=2` (the list host,
+`X-DKIM2-Info: ... action=restarted-unsigned-mi=m=2;`). A post from a
+sender that does not sign DKIM2 reaches them with one, `m=1`, for the
+arrival stamp, the wrap and the list's changes
+(`X-DKIM2-Info: ... action=restarted-unsigned-mi=m=1,m=2;`).
 
 ## 3. Keys, DNS and Mail::DKIM2
 
@@ -318,9 +320,11 @@ milter refuses to originate a copy whose From is not in the list domain
 (`From header field is not Authentic for d=...`) and the copy goes out
 unsigned. With it, the copy's single `m=1` carries the munged From and its
 Recipe the author's original From, so `i=1` verifies.
-A DKIM2-signed post whose From the list leaves alone stays Authentic for
-the sender's `i=1` and is signed either way; a munged From on it is
-Authentic for the list's own signature.
+A DKIM2-signed post needs it as well: a hop that changes the body has to
+change From in the same `Message-Instance` (-11 §11.2), and without it the
+milter refuses the copy with
+`550 5.7.1 not signing: Message-Instance m=2 From header field is unchanged`.
+The munged From is Authentic for the list's own signature.
 
 The munged From is the list's posting address, so it is Authentic only if
 that address's domain is equal to, or a subdomain of, the domain the
@@ -376,8 +380,9 @@ From a plain sender: one `Message-Instance`, `m=1`, beside an
 stamp and the wrap it replaced), and one `DKIM2-Signature` with `i=1`,
 `m=1` and your domain in `d=`; undoing `m=1` gives the post as it arrived,
 author's From and all. From a DKIM2-signing sender: the sender's `m=1` and
-`i=1`, then `m=2` (the wrap, beside an `X-DKIM2-Info` with
-`action=wrap-single-part`), `m=3` (the list) and your `i=2`.
+`i=1`, then one `m=2` for the wrap and the list's changes (beside an
+`X-DKIM2-Info` with `action=restarted-unsigned-mi=m=2`, the wrap instance
+it replaced) and your `i=2`.
 
 ```bash
 dkim2verify copy.eml

@@ -94,6 +94,7 @@ t/fold-fws.t
 t/fold-info.t
 t/foreign-exception.t
 t/fraud-detection.t
+t/from-change.t
 t/full-chain.t
 t/fully-verified.t
 t/gate-mime-warn.t
