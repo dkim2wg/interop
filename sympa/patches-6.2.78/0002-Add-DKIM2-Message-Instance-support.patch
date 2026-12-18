@@ -49,7 +49,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  Makefile.am                              |    1 +
  cpanfile                                 |    4 +
  src/lib/Makefile.am                      |    1 +
- src/lib/Sympa/DKIM2.pm                   |  675 ++++++++++++
+ src/lib/Sympa/DKIM2.pm                   |  676 ++++++++++++
  src/lib/Sympa/Message.pm                 |   85 +-
  src/lib/Sympa/Spindle/DoForward.pm       |    6 +-
  src/lib/Sympa/Spindle/ProcessArchive.pm  |   13 +-
@@ -58,7 +58,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  src/lib/Sympa/Spindle/ResendArchive.pm   |    7 +
  src/lib/Sympa/Spindle/ToList.pm          |    9 +-
  t/DKIM2.t                                | 1217 +++++++++++++++++++++-
- 13 files changed, 2415 insertions(+), 30 deletions(-)
+ 13 files changed, 2416 insertions(+), 30 deletions(-)
  create mode 100644 DKIM2-MESSAGE-INSTANCE.md
  create mode 100644 src/lib/Sympa/DKIM2.pm
 
@@ -464,10 +464,10 @@ index 1e4b49c3d..d3d962453 100644
  	Sympa/HTML/URIFind.pm \
 diff --git a/src/lib/Sympa/DKIM2.pm b/src/lib/Sympa/DKIM2.pm
 new file mode 100644
-index 000000000..426995b2e
+index 000000000..51b424adf
 --- /dev/null
 +++ b/src/lib/Sympa/DKIM2.pm
-@@ -0,0 +1,675 @@
+@@ -0,0 +1,676 @@
 +# -*- indent-tabs-mode: nil; -*-
 +# vim:ft=perl:et:sw=4
 +
@@ -539,9 +539,10 @@ index 000000000..426995b2e
 +}
 +
 +# True if From is to be rewritten to an address of the list (as
-+# dmarc_protect does) whatever dmarc_protection says.  DKIM2 (-09 section
++# dmarc_protect does) whatever dmarc_protection says.  DKIM2 (-11 section
 +# 11) requires From to be Authentic: in the list's signing domain when the
-+# list host signs i=1, or when its hop changes the message.  Sympa's hop
++# list host signs i=1, or when its hop changes the message, and a hop that
++# changes the body must change From (section 11.2).  Sympa's hop
 +# always changes a list post (Sender, Precedence, List-Id ...), and a
 +# post that arrived unsigned, a resend from the archive and an anonymous
 +# list all leave the list host as i=1.  Anonymous lists set From to anonymous_sender
@@ -616,9 +617,9 @@ index 000000000..426995b2e
 +        return undef;
 +    }
 +    # Arrived unsigned: the list host's signature will be i=1, and i=1 is
-+    # checked against the From of state 1 (-09 section 11), which Sympa
++    # checked against the From of state 1 (-11 section 11), which Sympa
 +    # rewrites.  So the copy leaves with a single instance, m=1, describing
-+    # it as sent, with a Recipe back to the message as received (-09
++    # it as sent, with a Recipe back to the message as received (-11
 +    # section 12.1: the first instance may record changes made as the
 +    # message enters DKIM2); see egress_add.
 +    my $ctx = eval {
@@ -1033,7 +1034,7 @@ index 000000000..426995b2e
 +=head1 DESCRIPTION
 +
 +Records what a list changed in each message as a DKIM2 Message-Instance
-+header field (draft-ietf-dkim-dkim2-spec-09), so DKIM2 verifiers downstream
++header field (draft-ietf-dkim-dkim2-spec-11), so DKIM2 verifiers downstream
 +can undo the list's changes and check the signatures of earlier hops.  The
 +DKIM2-Signature itself is added by the MTA.
 +
@@ -1045,7 +1046,7 @@ index 000000000..426995b2e
 +other reason gets a null body Recipe.  Each instance Sympa adds has an
 +C<X-DKIM2-Info> debug field directly above it.
 +
-+DKIM2 requires the From header field to be Authentic (-09 section 11): in
++DKIM2 requires the From header field to be Authentic (-11 section 11): in
 +the domain of the signature of the hop that last set it.  Every post a
 +DKIM2 list sends out has its From rewritten to the list address (see
 +L<Sympa::Message/dmarc_protect>), whatever C<dmarc_protection> says; the
@@ -1609,7 +1610,7 @@ index 17186bf45..3ca97d450 100644
      # Shelve personalization if not yet shelved.
      # Note that only 'footer' mode will be allowed unless otherwise requested.
 diff --git a/t/DKIM2.t b/t/DKIM2.t
-index f042f8ece..a0bfed3c9 100644
+index f042f8ece..b06e4cb72 100644
 --- a/t/DKIM2.t
 +++ b/t/DKIM2.t
 @@ -1,8 +1,36 @@
@@ -2624,8 +2625,8 @@ index f042f8ece..a0bfed3c9 100644
 +        $w = Mail::DKIM2::Common::fold_header(
 +            'Message-Instance: ' . $mi->as_string) . "\r\n" . $w;
 +    }
-+    # No Domain Policy Record anywhere unless a test gives one (draft -09
-+    # section 3.8): never a live DNS lookup.
++    # No Domain Policy Record anywhere unless a test gives one (draft -11
++    # section 3.9): never a live DNS lookup.
 +    my $s = Mail::DKIM2::Signer->new(Domain => $d, Selector => 's',
 +        Key => key_for($d), Algorithm => 'ed25519-sha256',
 +        PolicyCallback => sub { [] }, %o);
@@ -2754,7 +2755,7 @@ index f042f8ece..a0bfed3c9 100644
 +    my $b = Sympa::Message->new($m->to_string, context => $l);
 +    ok Sympa::DKIM2::egress_context($b)->{unsigned}, 'context marked unsigned';
 +
-+    # Unchanged From a@example.org under d=mail.example.org: draft -09 makes
++    # Unchanged From a@example.org under d=mail.example.org: draft -11 makes
 +    # it Authentic (d= below the From domain) unless example.org's Domain
 +    # Policy Record says f=strict, so the list host may sign it only then.
 +    my $w = through($unsigned, undef);
@@ -2763,7 +2764,7 @@ index f042f8ece..a0bfed3c9 100644
 +    like $why // '', qr/From header field is not Authentic for d=mail\.example\.org/,
 +        'author From, parent f=strict: the MTA refuses';
 +    my ($ok) = mta_sign($w, 'mail.example.org');
-+    ok $ok, 'author From, no policy record: the MTA may sign (-09)';
++    ok $ok, 'author From, no policy record: the MTA may sign (-11)';
 +
 +    $w = through($unsigned, sub { $_[0]->dmarc_protect });
 +    my @mi = $w =~ /^Message-Instance: (m=\d+);/mg;

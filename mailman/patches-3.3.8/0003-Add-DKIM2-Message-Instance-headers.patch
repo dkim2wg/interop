@@ -61,7 +61,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/mailman/testing/message_instance.py
 
 diff --git a/src/mailman/config/schema.cfg b/src/mailman/config/schema.cfg
-index b7609002e..c68d54e87 100644
+index b7609002e..88cb71ef0 100644
 --- a/src/mailman/config/schema.cfg
 +++ b/src/mailman/config/schema.cfg
 @@ -337,6 +337,7 @@ debug: no
@@ -89,7 +89,7 @@ index b7609002e..c68d54e87 100644
 +# record SHA-256 hashes of the message at each point in the delivery chain,
 +# along with Recipes that allow a verifier to undo the changes made by the
 +# mailing list and verify signatures from prior hops.  See
-+# draft-ietf-dkim-dkim2-spec-09 for details.
++# draft-ietf-dkim-dkim2-spec-11 for details.
 +message_instance: no
 +
  # Where can we find the mail server specific configuration file?  The path can
@@ -327,7 +327,7 @@ index 95b1c9a3d..fdcb4b05b 100644
          return
 diff --git a/src/mailman/handlers/docs/message-instance.rst b/src/mailman/handlers/docs/message-instance.rst
 new file mode 100644
-index 000000000..d6061f054
+index 000000000..3006683ba
 --- /dev/null
 +++ b/src/mailman/handlers/docs/message-instance.rst
 @@ -0,0 +1,96 @@
@@ -335,7 +335,7 @@ index 000000000..d6061f054
 +DKIM2 Message-Instance
 +======================
 +
-+DKIM2 (draft-ietf-dkim-dkim2-spec-09) lets a verifier undo the changes a
++DKIM2 (draft-ietf-dkim-dkim2-spec-11) lets a verifier undo the changes a
 +mailing list makes to a message, such as a subject prefix, ``List-*`` headers
 +or a footer, so that the signatures of earlier hops can still be checked.
 +Each hop that changes a message adds a ``Message-Instance`` header recording
@@ -429,7 +429,7 @@ index 000000000..d6061f054
 +snapshot, so that copy gets no instance of its own.
 diff --git a/src/mailman/handlers/message_instance.py b/src/mailman/handlers/message_instance.py
 new file mode 100644
-index 000000000..446608eb3
+index 000000000..475e9b4f6
 --- /dev/null
 +++ b/src/mailman/handlers/message_instance.py
 @@ -0,0 +1,1086 @@
@@ -450,7 +450,7 @@ index 000000000..446608eb3
 +# You should have received a copy of the GNU General Public License along with
 +# GNU Mailman.  If not, see <https://www.gnu.org/licenses/>.
 +
-+"""DKIM2 Message-Instance headers (draft-ietf-dkim-dkim2-spec-09)."""
++"""DKIM2 Message-Instance headers (draft-ietf-dkim-dkim2-spec-11)."""
 +
 +import re
 +import copy
@@ -472,9 +472,9 @@ index 000000000..446608eb3
 +log = logging.getLogger('mailman.dkim2')
 +
 +# Reported in X-DKIM2-Info.
-+DKIM2_DRAFT = 'ietf-dkim-dkim2-spec-09'
++DKIM2_DRAFT = 'ietf-dkim-dkim2-spec-11'
 +DKIM2_REPO = 'github.com/brong/mailman'
-+DKIM2_DATE = '2026-11-13'
++DKIM2_DATE = '2026-12-18'
 +DKIM2_SOFTWARE = 'mailman'
 +
 +
@@ -1624,7 +1624,7 @@ index 116cf7259..7b89def42 100644
 +        self.assertNotIn('dkim2-decoration', msgdata)
 diff --git a/src/mailman/handlers/tests/test_message_instance.py b/src/mailman/handlers/tests/test_message_instance.py
 new file mode 100644
-index 000000000..f1fff9bb2
+index 000000000..572a1ce48
 --- /dev/null
 +++ b/src/mailman/handlers/tests/test_message_instance.py
 @@ -0,0 +1,3208 @@
@@ -2645,9 +2645,9 @@ index 000000000..f1fff9bb2
 +class TestDraftVersion(unittest.TestCase):
 +    layer = ConfigLayer
 +
-+    def test_draft_version_is_09(self):
-+        self.assertEqual(DKIM2_DRAFT, 'ietf-dkim-dkim2-spec-09')
-+        self.assertEqual(DKIM2_DATE, '2026-11-13')
++    def test_draft_version_is_11(self):
++        self.assertEqual(DKIM2_DRAFT, 'ietf-dkim-dkim2-spec-11')
++        self.assertEqual(DKIM2_DATE, '2026-12-18')
 +
 +
 +class TestHeaderWireForm(unittest.TestCase):

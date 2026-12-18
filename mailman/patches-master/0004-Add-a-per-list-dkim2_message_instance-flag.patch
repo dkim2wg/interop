@@ -101,7 +101,7 @@ index 328be6820..777ce55eb 100644
  Other
  -----
 diff --git a/src/mailman/handlers/message_instance.py b/src/mailman/handlers/message_instance.py
-index 446608eb3..eb44a7236 100644
+index 475e9b4f6..e517049fb 100644
 --- a/src/mailman/handlers/message_instance.py
 +++ b/src/mailman/handlers/message_instance.py
 @@ -736,7 +736,7 @@ def instances_enabled(mlist=None):
