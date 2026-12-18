@@ -2,7 +2,7 @@ package Mail::DKIM2::Gate;
 use strict;
 use warnings;
 
-our $VERSION = '0.37';
+our $VERSION = '0.38';
 
 use Carp ();
 use Scalar::Util qw(blessed);
@@ -61,7 +61,7 @@ The upstream DKIM2-Signatures are verified with a Verifier that allows an
 unsigned Message-Instance above the top signature (the one the caller is about
 to sign), and the Message-Instance chain must match the content and undo
 cleanly down to m=1, including the header history below a null body Recipe.
-Every From the signed instances have had must be Authentic (-09 section
+Every From the signed instances have had must be Authentic (-11 section
 11); a From changed in an instance no upstream signature covers is not
 checked here but by L<Mail::DKIM2::Signer>, against the C<d=> it signs with.
 

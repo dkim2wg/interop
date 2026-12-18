@@ -3,7 +3,7 @@ use 5.20.0;
 use strict;
 use warnings;
 
-our $VERSION = '0.37';
+our $VERSION = '0.38';
 
 use Scalar::Util ();
 use MIME::Base64 qw(decode_base64);
@@ -154,7 +154,7 @@ sub parse_dkim_pubkey {
 }
 
 # Parse and validate a key record (draft-ietf-dkim-dkim2-dns §3.2, §3.4.1;
-# -09 §14.5 says a Verifier MUST NOT use a malformed one). Returns the
+# -11 §14.5 says a Verifier MUST NOT use a malformed one). Returns the
 # key object, or (undef, $why) where $why completes "public key <selector>
 # ...": "has a syntax error", "has been revoked" or "has an unsupported key
 # type". The whole record is checked, not searched: a repeated tag (an empty
@@ -177,14 +177,14 @@ sub parse_dkim_key_record {
     my $k = $tag{k} // 'rsa';
     my $key = _key_from_p($k, $p);
     return $key if $key;
-    # -09 section 14.6 (contract E5): an RSA key this verifier regards as
+    # -11 section 14.6 (contract E5): an RSA key this verifier regards as
     # too short.
     return (undef, 'too short') if $k eq 'rsa' && _rsa_bits($p);
-    # -09 §14.5 (contract D7): base64 that is not a usable key of its type.
+    # -11 §14.5 (contract D7): base64 that is not a usable key of its type.
     return (undef, $k =~ /\A(?:rsa|ed25519|nistp384)\z/ ? 'is malformed' : 'has an unsupported key type');
 }
 
-# A TXT record as a DNS tag=value list (DKIMKEYS -03 section 2.6: the
+# A TXT record as a DNS tag=value list (DKIMKEYS -04 section 2.6: the
 # Tag=Value rules of the spec's section 8): (\%tags, \@names_in_order), or
 # the empty list for a syntax error -- a repeated tag, a spec that is not
 # name=value, a value outside the tag-list grammar, or no tag at all. Tag
@@ -213,7 +213,7 @@ sub _parse_dns_tag_list {
 sub _key_from_p {
     my ($k, $p) = @_;
     if ($k eq 'ed25519') {
-        # -09 §14.5: an Ed25519 key is exactly 32 octets (RFC 8032), the
+        # -11 §14.5: an Ed25519 key is exactly 32 octets (RFC 8032), the
         # raw key; anything else -- a DER SubjectPublicKeyInfo included --
         # is malformed. Never die on one: return undef so the verifier
         # reports a clean permerror instead of aborting the whole operation
@@ -246,7 +246,7 @@ sub _key_from_p {
     # Any other key type is unrecognised, and ignored: never read as RSA.
     return unless $k eq 'rsa';
     # RSA: p= is base64-encoded SubjectPublicKeyInfo DER. A key under
-    # 1024 bits is too short: -09 section 3.2 leaves it to the Verifier, and
+    # 1024 bits is too short: -11 section 3.2 leaves it to the Verifier, and
     # we refuse it (contract E5).
     my $der = decode_base64($p);
     my $rsa = eval { Crypt::PK::RSA->new(\$der) };
@@ -266,7 +266,7 @@ sub _rsa_bits {
 }
 
 # key_records(@txt): the TXT records at a selector that are candidate key
-# records (-09 section 3.7, DKIMKEYS -03 section 3): each one but those that
+# records (-11 section 3.8, DKIMKEYS -04 section 3): each one but those that
 # begin with a "v=" tag whose value is not DKIM1. More than one left is the
 # caller's "has multiple records".
 sub key_records {
@@ -274,7 +274,7 @@ sub key_records {
 }
 
 # The value of a TXT record's first tag when that tag is "v", else undef:
-# read without parsing the rest, since -09 section 3.7 sorts records on it
+# read without parsing the rest, since -11 section 3.8 sorts records on it
 # before any is used. The value is everything up to the first ";", then
 # trimmed: a lazy capture followed by "[ \t\r\n]*(?:;|\z)" was quadratic
 # in a run of WSP inside it, on a record any signer's zone can serve
@@ -289,7 +289,7 @@ sub _leading_v {
 # A TXT record is whatever the signer's DNS serves (up to 64 KB): every
 # trim of one is Util::trim_wsp, linear in a long inner run of WSP.
 # domain_policy(@txt): the Domain Policy Record held by the TXT records at
-# _domainkey.<domain> (-09 section 3.8, DKIMKEYS -03 section 6): 'strict'
+# _domainkey.<domain> (-11 section 3.9, DKIMKEYS -04 section 6): 'strict'
 # when subdomains are not authorized to make that domain's From Authentic,
 # 'open' when they are (no record, no f=, or no "strict" flag), or
 # 'multiple' for more than one record. Only records beginning with the tag
@@ -361,8 +361,8 @@ Mail::DKIM2::Key - Keys, key records, Domain Policy Records and signing algorith
 =head1 DESCRIPTION
 
 Private keys as a Signer takes them, the public key records and Domain
-Policy Records a Verifier reads from the DNS (-09 sections 3.7, 3.8 and
-14.5), and the table of signing algorithms both use (sections 3.2, 3.3).
+Policy Records a Verifier reads from the DNS (-11 sections 3.8, 3.9 and
+14.5), and the table of signing algorithms both use (sections 3.2 to 3.4).
 Nothing is exported by default; L<Mail::DKIM2::Common> exports these too,
 as it did before they moved here in 0.31.
 
@@ -406,7 +406,7 @@ does not load.
 
 =item C<too short>
 
-An RSA key of fewer than 1024 bits: -09 sections 3.2 and 14.6 leave it to
+An RSA key of fewer than 1024 bits: -11 sections 3.2 and 14.6 leave it to
 the Verifier, and this one refuses it (new in 0.29; it was C<is malformed>).
 
 =item C<has been revoked>
@@ -437,15 +437,15 @@ L</query_domain_policy> through C<< $resolver_sub->() >>. New in 0.29.
 
 =head2 key_records(@txt)
 
-The TXT records at a selector that are candidate key records (-09 section
-3.7, draft-ietf-dkim-dkim2-dns-03 section 3): all but those that begin with
+The TXT records at a selector that are candidate key records (-11 section
+3.8, draft-ietf-dkim-dkim2-dns-04 section 3): all but those that begin with
 a C<v=> tag whose value is not C<DKIM1>. More than one left is the caller's
 C<has multiple records>. New in 0.29.
 
 =head2 domain_policy(@txt)
 
 The Domain Policy Record held by the TXT records at
-C<< _domainkey.<domain> >> (-09 section 3.8, draft-ietf-dkim-dkim2-dns-03
+C<< _domainkey.<domain> >> (-11 section 3.9, draft-ietf-dkim-dkim2-dns-04
 section 6): C<strict> when subdomains are not authorized to make that
 domain's From Authentic, C<open> when they are (no record, no C<f=>, or no
 C<strict> flag; unknown flags are ignored), C<multiple> for more than one

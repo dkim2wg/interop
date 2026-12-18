@@ -2,7 +2,7 @@ package Mail::DKIM2::Chain;
 use strict;
 use warnings;
 
-our $VERSION = '0.37';
+our $VERSION = '0.38';
 
 use Carp ();
 use Mail::DKIM2::Util ();
@@ -197,7 +197,7 @@ sub instance {
 }
 
 # covered_m(): the highest m= any signature names, or 0. A DKIM2-Signature
-# with m=k covers instances 1 to k (-09 section 10.2), so every instance
+# with m=k covers instances 1 to k (-11 section 10.2), so every instance
 # above this is one nobody has signed yet.
 sub covered_m {
     my ($self) = @_;
@@ -305,7 +305,7 @@ sub numbering_error {
 }
 
 # structure_error(%opts): numbering_error, then the gaps and the coverage
-# the numbers give (-09 section 14.2; C9, f to h): every instance from m=1
+# the numbers give (-11 section 14.2; C9, f to h): every instance from m=1
 # to the highest there is or the highest the top signature names; no
 # instance above every signature's m= (unless AllowUnsigned: a signer holds
 # the instance it is about to sign); every signature from i=1 to the
@@ -444,7 +444,7 @@ order, or the highest (undef if none).
 =head2 covered_m()
 
 The highest C<m=> any signature names, or 0: instances 1 to that are signed
-(-09 section 10.2).
+(-11 section 10.2).
 
 =head2 null_recipe_signers()
 
@@ -471,7 +471,7 @@ The C<m=> of every instance above C<$above> (default 0) and no higher than
 C<$upto> (default the top) that has a header Recipe for the field named
 C<$name>: the hops that say they changed it. C<m=1> never counts, and an
 instance that does not parse says nothing. The Signer and the Verifier use
-it to decide which signature answers for a From (-09 section 11).
+it to decide which signature answers for a From (-11 section 11).
 
 =head2 body_changes_keeping_from([$above], [$upto])
 
@@ -488,7 +488,7 @@ fields out of it, for a caller that has had them checked already.
 
 =head2 structure_error(%options)
 
-C<numbering_error>, then (-09 section 14.2) a missing Message-Instance, an
+C<numbering_error>, then (-11 section 14.2) a missing Message-Instance, an
 instance above every signature's C<m=> ("is not signed"), and a missing
 DKIM2-Signature. C<< AllowUnsigned => 1 >> permits the unsigned instance,
 for a signer that holds the one it is about to sign; C<< Signatures => 0 >>

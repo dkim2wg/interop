@@ -2,7 +2,7 @@ package Mail::DKIM2::Hop;
 use strict;
 use warnings;
 
-our $VERSION = '0.37';
+our $VERSION = '0.38';
 
 use Carp ();
 use Mail::DKIM2::Util ();
@@ -40,7 +40,7 @@ sub next_instance {
     $r{matched} = ($has_mi && Mail::DKIM2::MessageInstance->verify($msg, @ignore)) ? 1 : 0;
 
     # Outbound, with instances and no signature: every instance is this
-    # host's own and unsigned, and the message leaves with ONE m=1 (-09
+    # host's own and unsigned, and the message leaves with ONE m=1 (-11
     # section 12.1) -- unless that is what it already has.
     my $restart = $o{Outbound} && $has_mi && !$has_sig && !($r{matched} && $has_mi == 1);
 
@@ -256,7 +256,7 @@ this host's own record can say what this hop changed.
 =item Outbound
 
 True for the hop that is about to sign. A message with instances and no
-DKIM2-Signature then leaves with a single C<m=1> (-09 section 12.1): every
+DKIM2-Signature then leaves with a single C<m=1> (-11 section 12.1): every
 instance it carries is this host's own and unsigned, so they are replaced
 by one whose Recipes go back to the message as it was before the first of
 them. On a message with a DKIM2-Signature, the instances above the highest

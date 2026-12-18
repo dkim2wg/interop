@@ -2,9 +2,9 @@
 # Mail::DKIM2::Gate and null body Recipes (0.29, -09 contract E2). A
 # signature with m=k covers instances 1..k, so an instance is uncovered when
 # its m= is above the highest m= of every valid signature: a null THIS hop
-# is introducing, which is always signed (it PERMERRORs downstream anyway,
-# but our header changes are signed). A null that the upstream domain
-# declared and signed fails upstream verification and is refused.
+# is introducing, which is always signed (a localpass downstream; our
+# header changes are signed). A null that the upstream domain
+# declared and signed is extended only when AcceptLocalPass lists that domain.
 use strict;
 use warnings;
 use Test::More;
