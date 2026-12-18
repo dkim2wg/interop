@@ -22,8 +22,8 @@
       <h2>Start here</h2>
       <ul>
         <li><a href="https://datatracker.ietf.org/doc/draft-ietf-dkim-dkim2-spec/">The
-          specification</a> (draft-ietf-dkim-dkim2-spec-09) is the reference.
-          Everything below follows -09; where this page goes further, it says
+          specification</a> (draft-ietf-dkim-dkim2-spec-11) is the reference.
+          Everything below follows -11; where this page goes further, it says
           it is a recommendation or a proposal.</li>
         <li>The <a href="https://github.com/dkim2wg/interop/blob/master/docs/dkim2-implementer-guide.md">implementer
           guide</a> has the step-by-step detail: tag by tag, the exact error
@@ -77,28 +77,37 @@
           specification).
           <ul>
             <li>A <strong>null Recipe</strong> (<code>"b": null</code>) says
-              the earlier body cannot be rebuilt. Under -09 that makes the
-              message a <code>PERMERROR</code> downstream. Being worked on:
-              allowing a null Recipe when the hop also changes the
-              <code>From</code> &mdash; together with the proposal that a hop
-              making significant changes becomes the message&rsquo;s author
-              and puts its own <code>From</code> on it (see
-              <a href="../how/#changes">How it works</a>). Neither is in the
-              specification yet.</li>
+              the earlier body cannot be rebuilt. Under -11 (&sect;13.1,
+              &sect;14.2) a receiver that has an arrangement with you
+              reports the message as <code>LOCALPASS</code>, not
+              <code>PASS</code>, and signs over it. Every other receiver
+              reports <code>PERMERROR: Message-Instance m=&lt;x&gt; has a
+              null recipe</code> and does not sign over it.</li>
+            <li><strong>A body change needs a <code>From</code>
+              change</strong> (-11 &sect;11.2). If your Recipe changes the
+              body, put your own <code>From</code> on the message and record
+              the old one in the same Message-Instance (see
+              <a href="../how/#changes">How it works</a>). Otherwise
+              verifiers report <code>PERMERROR: Message-Instance m=&lt;x&gt;
+              From header field is unchanged</code>. A null Recipe and
+              <code>m=1</code> are exempt. Our implementations also accept a
+              <code>From</code> that is already Authentic for your
+              <code>d=</code>; that exception is our decision and is not in
+              the specification&rsquo;s text.</li>
           </ul></li>
         <li><strong>Sign the envelope.</strong> <code>mf=</code> is the
           <code>MAIL FROM</code> you send with and <code>rt=</code> the
           recipients, base64 with their angle brackets; the
           <code>MAIL FROM</code> domain must be your <code>d=</code> or a
           subdomain of it.
-          Set <code>f=exploded</code> exactly as -09 &sect;12.5 says: when you
+          Set <code>f=exploded</code> exactly as -11 &sect;12.5 says: when you
           send copies of a message you received to more than one address,
           even if the copies differ. Never set it on <code>i=1</code>.</li>
         <li><strong>Fold only where the grammar allows.</strong> Folding the
           two DKIM2 fields can&rsquo;t change any signature (their signing
           form drops all whitespace), but the field must still parse: fold
           after a tag&rsquo;s <code>;</code>, inside base64, after a comma in
-          <code>s=</code>, <code>h=</code> or <code>f=</code> (the -09 grammar
+          <code>s=</code>, <code>h=</code> or <code>f=</code> (the -11 grammar
           allows none around <code>rt=</code>&rsquo;s commas) &mdash; never
           inside a domain, selector or algorithm name.
           Never re-fold an ordinary header field you received except at
@@ -162,15 +171,22 @@
           also passes when <code>d=</code> is a subdomain of the
           <code>From</code> domain, unless that domain&rsquo;s Domain Policy
           Record (<code>f=strict</code>) forbids subdomain signing.</li>
+        <li><strong><code>From</code> changed with the body.</strong> Each
+          instance above <code>m=1</code> whose body Recipe is not null has
+          a Recipe for <code>From</code> too (-11 &sect;11.2).</li>
       </ol>
-      <p>The result is one of the five states of -09 &sect;14.1:
+      <p>The result is one of the six states of -11 &sect;14.1:
         <code>NONE</code> (no DKIM2 header fields at all),
-        <code>PASS</code>, <code>FAIL</code>, <code>PERMERROR</code> and
+        <code>PASS</code>, <code>LOCALPASS</code> (every check passed and a
+        signed instance has a null Recipe from a hop this receiver has an
+        arrangement with; from any other hop it is a
+        <code>PERMERROR</code>), <code>FAIL</code>,
+        <code>PERMERROR</code> and
         <code>TEMPERROR</code> (a key lookup that may succeed later). Use the
         specification&rsquo;s exact text for a failure &mdash; senders
         debugging their mail depend on it. When a message has more than one
         fault, our verifiers all report the first one found in this order
-        (a convention, not a requirement of -09). Record the result in
+        (a convention, not a requirement of -11). Record the result in
         <code>Authentication-Results</code> as <code>dkim2=</code>
         (<a href="https://datatracker.ietf.org/doc/draft-gondwana-dkim2-authres/">draft-gondwana-dkim2-authres</a>).</p>
     </section>
@@ -196,7 +212,7 @@
         Each instance below gets its list by applying its parent&rsquo;s
         Recipe to the parent&rsquo;s list: a copy range picks a span of the
         parent&rsquo;s segments, a literal adds a literal segment. Because
-        -09 requires copy ranges to <strong>ascend</strong>, every list comes
+        -11 requires copy ranges to <strong>ascend</strong>, every list comes
         out in body order.</p>
 
       <figure class="plan">
@@ -245,7 +261,7 @@
 <pre class="cname"># Plan: one segment list per instance, top down.
 list[top] = [ current lines 1..end ]
 for each instance m from the top down:
-    if m's body Recipe is null:  no list below m   # nothing to check
+    if m's body Recipe is null:  no list below m   # bodies below are not checked
     elif m has a body Recipe:    list[m-1] = compose(list[m], recipe(m))
     else:                        list[m-1] = list[m]  # unchanged body
 group instances with equal lists: one digest per group
@@ -263,7 +279,7 @@ for each line n, in order:
     for each group:
         emit the literals before n in its list, then line n if it holds it
 at the end: emit remaining literals; drop pending blank lines;
-            if nothing was hashed, hash one CRLF  # empty body, -09 §6.1
+            if nothing was hashed, hash one CRLF  # empty body, -11 §6.1
 
 emit(group, line):
     blank     -> group.pending += 1      # may turn out to be trailing
@@ -271,7 +287,7 @@ emit(group, line):
 
       <p>The details a port has to get right:</p>
       <ul>
-        <li><strong>Trailing blank lines.</strong> -09 &sect;6.1 does not hash
+        <li><strong>Trailing blank lines.</strong> -11 &sect;6.1 does not hash
           blank lines at the end of a body, and you can&rsquo;t know a blank
           line is trailing until something follows it or the body ends.
           Count them per group as pending; hash them when a non-blank line

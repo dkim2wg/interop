@@ -108,14 +108,20 @@
       </figure>
       <p>Because the original can be rebuilt, the original sender&rsquo;s
         signature can be checked again, and every change is pinned to the hop
-        that made it. A mailing list no longer has to pretend to be the
-        author: its subject tag and footer are on its own record.</p>
-      <p><strong>A hop that makes significant changes becomes the
-        message&rsquo;s author, and must put its own From on it.</strong>
-        <em>(Proposed for the next draft; not yet in the specification.)</em>
-        Either way the message would say who is responsible for it: small
-        changes recorded against whoever made them, and a message rewritten in
-        earnest from whoever rewrote it.</p>
+        that made it.</p>
+      <p><strong>A hop that changes the body must put its own From on the
+        message,</strong> in the same <code>Message-Instance</code>. A mailing
+        list that adds a footer sends its copy From the list, and the recipe
+        holds the author&rsquo;s From. A hop that changes header fields only,
+        like the gateway above, keeps the author&rsquo;s From. A mail program
+        that does not know DKIM2 then never shows a changed body under the
+        author&rsquo;s name.</p>
+      <p>A hop that cannot record how it changed the body writes a
+        <em>null recipe</em>. The earlier body cannot be rebuilt. A receiver
+        accepts a null recipe only from a hop it has an arrangement with,
+        and reports that message as <code>localpass</code>, not
+        <code>pass</code>. Every other receiver reports a
+        <code>permerror</code>.</p>
     </section>
 
     <section id="envelope">
@@ -200,7 +206,8 @@
         the old and the new algorithm together, let receivers verify whichever
         they support, and retire the old one once adoption is there.</p>
       <p>Defined today: <code>RSA-SHA256</code> &middot;
-        <code>Ed25519-SHA256</code> &middot; <code>ML-DSA-44</code>
+        <code>Ed25519-SHA256</code> &middot; <code>P-384-SHA384</code> &middot;
+        <code>ML-DSA-44</code>
         (post-quantum).</p>
     </section>
 
@@ -212,7 +219,7 @@
       <p><strong>It reuses your existing DKIM keys.</strong> DKIM2 keys live
         in the same <code>_domainkey</code> place in the DNS, in the same TXT
         record format, so your RSA keys work as they are: no new DNS to make
-        DKIM2 work. Ed25519 or ML-DSA later means a new selector, and is
+        DKIM2 work. Ed25519, P-384 or ML-DSA later means a new selector, and is
         optional.</p>
     </section>
 

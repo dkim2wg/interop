@@ -1,8 +1,9 @@
 # DKIM2 for a Postfix mailing-list host
 
-- **Spec:** draft-ietf-dkim-dkim2-spec-09 (the patch series and
-  Mail::DKIM2 0.29 implement -09; the status line below describes the -06
-  deployment until the -09 one is in)
+- **Spec:** draft-ietf-dkim-dkim2-spec-11 (Mail::DKIM2 0.38 is the first
+  release for -11; the patch series name -09 and already rewrite From as
+  -11 §11.2 requires; the status line below describes an earlier
+  deployment)
 - **Audience:** a Postfix operator who runs Mailman 3 or Sympa and wants list
   mail to verify as DKIM2 downstream
 - **Status (2026-10-08):** the dkim2.com host runs this configuration: Ubuntu
@@ -100,7 +101,7 @@ Check: `dig +short TXT sel1._domainkey.lists.example.org` returns the record.
 ### Each list's posting address must be in the signing domain
 
 A DKIM2 list rewrites From to the list's posting address on every copy it
-changes, so that From stays Authentic (-09 §11). That works when the
+changes, so that From stays Authentic (-11 §11). That works when the
 posting address's domain is equal to, or a subdomain of, the domain the
 outbound milter signs the list's mail with (the key directory it finds for
 the envelope sender, above). `list@lists.example.org` with
@@ -113,8 +114,8 @@ guide). The milter does not look that record up; verifiers do.
 
 When it is not, the outbound signer refuses every rewritten post with
 `From header field is not Authentic for d=...`. A post that arrived with a
-DKIM2-Signature is then rejected `550 5.7.1` (-09 §13: it must not be sent
-on as it is), and the list manager sees a bounce for every subscriber; a
+DKIM2-Signature is then rejected `550 5.7.1` (-11 §12: it must not be
+signed), and the list manager sees a bounce for every subscriber; a
 plain post goes out unsigned. The same `550` answers every other refusal of
 a signed post, such as a broken upstream chain. Both milters log
 the two domains when they refuse a From:
@@ -190,8 +191,11 @@ what mail.dkim2.com runs.
 
 **Null body Recipes.** A list that rewrites a body (content filtering, DMARC
 wrap) records a null body Recipe in its Message-Instance: the previous body is
-gone. Under -09 every verifier gives such a message `PERMERROR:
-Message-Instance m=<x> has a null recipe`, so on a DKIM2 list avoid body
+gone. Under -11 (§13.1, §14.2) a receiver that has listed the list's signing
+domain gives such a message `localpass`,
+with the detail `Message-Instance m=<x> has a null recipe`. Every other
+receiver gives it `PERMERROR: Message-Instance m=<x> has a null recipe`, so on
+a DKIM2 list avoid body
 rewrites that cannot be recorded. The list manager adds the instance
 unsigned, and `dkim2-milter` signs over it anyway (if the upstream
 signatures verify and the header history below checks out), so this hop's
@@ -200,13 +204,22 @@ header changes are signed, and adds `X-DKIM2-Info: action=null-body-recipe;`.
 given); drop it from older units.
 
 A null that arrives already signed — a list post another host signed, now
-relayed — fails upstream verification, and the milter refuses it like any
-broken chain (`550 5.7.1`, since it carries a DKIM2-Signature).
+relayed — is checked against `--accept-localpass DOMAIN` (repeatable, or
+comma-separated; give it to the inbound and the outbound milter). When it names
+the `d=` of the signature that first covered the null, the inbound milter
+reports `dkim2=localpass` and the outbound milter signs over it. Otherwise
+the inbound milter reports `dkim2=permerror` and the outbound milter rejects
+the copy: `550 5.7.1 not signing: upstream DKIM2 chain result=permerror
+(PERMERROR: Message-Instance m=<x> has a null recipe), set by <domain>`.
 
-**From and the exploded hint (-09 §11, §12.5).** A list copy is signed by the
+**From and the exploded hint (-11 §11, §12.5).** A list copy is signed by the
 list domain, so its From must be in that domain: the patched Mailman and
 Sympa (steps 7 and 8) rewrite From to the list address on every copy they
-change or originate, keeping the author in Reply-To. Each copy they
+change or originate, keeping the author in Reply-To. A hop that changes
+the body of a DKIM2 message and records it in a body Recipe must change From
+in the same `Message-Instance` (-11 §11.2). The milter refuses a signed post
+whose footer was added under the author's From: `550 5.7.1 not signing:
+Message-Instance m=<x> From header field is unchanged`. Each copy they
 distribute also carries `X-DKIM2-Exploded: yes`; the outbound milter treats
 that header as a request to set `f=exploded` (from `i=2` up; never at
 `i=1`), deletes it, and signs. It sets the flag on any copy with a
@@ -220,14 +233,15 @@ first, `i=1`, so the From it signs must be the list's. Mailman and Sympa
 over the copy as sent (list From), whose Recipe leads back to the post as
 received, author's From included; any unsigned instance the post arrived
 with, the inbound milter's stamp included, is dropped. A verifier checks
-the From in effect when each signature was made (-09 §11, -07 contract C5), so
+the From in effect when each signature was made (-11 §11, -07 contract C5), so
 the copy verifies and the author's From in the Recipe is never compared
 with the list's domain. (An `m=1` with the author's From under the list's
 `m=2`, signed `i=1` over `m=2`, would also verify under that rule.)
 
 **Refusals.** When the outbound milter refuses to sign a message that
 already carries an upstream DKIM2-Signature (broken upstream chain, a
-signed null body Recipe among them, a From that is not Authentic), it
+signed null body Recipe from a domain not in `--accept-localpass`, a From
+that is not Authentic, a body change that kept From), it
 rejects it with `550 5.7.1 <reason>` instead of sending it on; Postfix then
 reports a bounce for that recipient to the list manager. Watch for these in
 the outbound journal before they bounce-disable subscribers. A refused
@@ -276,7 +290,10 @@ blocks: put `DKIM2Verify` in the inbound instance's `"handlers"` object and
 name the same `snapshot_directory`, which is how the signer finds the copy
 the verifier kept. `sign_local` is what makes mail arriving on the loopback
 list listener get signed; `sign_authenticated` covers SASL submission if
-you have it. `allow_null_body_recipe` is deprecated and does nothing (it
+you have it. `accept_localpass` lists the domains whose signed null body
+Recipes this host accepts, as `--accept-localpass` does; give both
+handlers the same list.
+`allow_null_body_recipe` is deprecated and does nothing (it
 warns if set true; see "Null body Recipes" above). The handler applies
 the same signing gate as `dkim2-milter` and marks a refusal or a signed null
 top with the same `X-DKIM2-Info` tags.
@@ -493,7 +510,7 @@ instance gets an `X-DKIM2-Info` line beside it saying what Mailman did.
 On a DKIM2 list Mailman also rewrites From to the list address
 (`"Author via List" <list@lists.example.org>`, the author in Reply-To)
 whenever it changes or originates the copy, whatever the list's DMARC
-settings say, so From is Authentic for the list's signature (-09 §11); in
+settings say, so From is Authentic for the list's signature (-11 §11); in
 practice that is every post, since the List-* headers alone are a change.
 The Recipe's `from` entry records the author's From. Every distribution
 copy also gets `X-DKIM2-Exploded: yes` for the outbound milter (step 5a).
@@ -504,7 +521,8 @@ with the list header and footer as `text/plain` parts around it, so the
 body Recipe is one copy range plus the added lines whatever the original
 encoding. Subscribers see the footer as a separate part. A body Mailman
 rewrites itself (content filtering, DMARC wrap) gets a null body Recipe,
-which PERMERRORs downstream; see "Null body Recipes" above.
+which is a PERMERROR at every receiver that has not listed your signing
+domain; see "Null body Recipes" above.
 
 A list can opt out through the REST API:
 
@@ -605,11 +623,12 @@ is added by MIME-wrapping: the body exactly as it arrived becomes the
 middle part of a `multipart/mixed`, so the body Recipe is one copy range.
 `ProcessOutgoing`, after all transformations and before DKIM signing, adds
 the next `m=` to each copy, rewrites From to the list address whenever the
-copy is changed or Sympa originates it (-09 §11; the list's `other_email` /
+copy is changed or Sympa originates it (-11 §11; the list's `other_email` /
 `anonymous_sender`, if set, must be in the list's signing domain), and adds
 `X-DKIM2-Exploded: yes` for the outbound milter. A body Sympa rewrites (txt, html, urlize and
 notice reception modes, full-body personalisation, S/MIME) gets a null
-body Recipe: the outbound milter signs it, and it PERMERRORs downstream
+body Recipe: the outbound milter signs it, and receivers that have not
+listed your signing domain report a PERMERROR
 (step 5, "Null body Recipes"). Anonymous lists
 and archive resends drop the upstream chain, and the outbound milter
 starts a new one. Sympa adds nothing to notifications, digests and direct
@@ -681,7 +700,9 @@ signing key for`. Mailman: `mailman.log`, silent unless something is wrong (step
 | `dkim2=fail (... timestamp ...)` on old mail | Signatures are valid for 14 days from `t=` | Expected; verifiers may relax it locally |
 | `permerror ... matching From is not authentic` on a list copy | The list did not rewrite From into the list's signing domain | Use the -09 patch series (steps 7 and 8); on stock Mailman, `munge_from` unconditionally (stock Mailman guide) |
 | The list manager sees `550 5.7.1 From header field is not Authentic for d=...` bounces | The outbound milter refused to sign a copy with an upstream DKIM2-Signature whose From is not in the list domain | As above |
-| `permerror ... Message-Instance m=2 has a null recipe` on a list copy | The list rewrote the body (content filter, DMARC wrap, a Sympa reception mode) and could not record how | Turn that rewrite off on DKIM2 lists |
+| `permerror (PERMERROR: Message-Instance m=2 has a null recipe)` on a list copy | The list rewrote the body (content filter, DMARC wrap, a Sympa reception mode) and could not record how | Turn that rewrite off on DKIM2 lists |
+| `permerror ... Message-Instance m=2 From header field is unchanged` on a list copy, or the list manager sees `550 5.7.1 not signing: Message-Instance m=2 From header field is unchanged` bounces | The list added a footer and kept the author's From | Rewrite From on every copy (steps 7 and 8); on stock Mailman, `munge_from` unconditionally (stock Mailman guide) |
+| The list manager sees `550 5.7.1 not signing: upstream DKIM2 chain result=permerror (PERMERROR: Message-Instance m=<x> has a null recipe), set by <domain>` bounces | A post arrived with a null body Recipe that `<domain>` signed | Add `--accept-localpass <domain>` to the inbound and outbound milters if you have agreed to relay that domain's rewritten bodies |
 | `fail ... From <domain> forbids subdomain signing` | The list signs with a `d=` below its posting domain, and that domain publishes `f=strict` | Sign with the posting domain (or a parent of it) |
 | `permerror Message-Instance m=2 is not signed` | The list stamped `m=2` but no signature was added over it: the copy did not go through the signing listener | Point the list manager's submission at `127.0.0.1:10587` (steps 7 and 8) |
 | Bounces go out unsigned; Postfix logs a 30 second milter timeout on `MAIL FROM:<>` | Sendmail::PMilter older than 1.28 | `cpanm Sendmail::PMilter`, restart the milters (step 5a) |
@@ -691,7 +712,7 @@ signing key for`. Mailman: `mailman.log`, silent unless something is wrong (step
 ## 11. What this guide does not cover
 
 The reflector addresses, the web validator, DSN propagation
-(-09 section 16) and the `test1`..`test5.dkim2.com` domains are the
+(-11 section 16) and the `test1`..`test5.dkim2.com` domains are the
 dkim2.com demonstration machinery; `deploy/SERVER.md` describes that host.
 The C, Go and Python implementations in the repository are for
 interoperability testing and are not deployed on a list host.

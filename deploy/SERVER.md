@@ -202,6 +202,38 @@ operator gets; they run `/usr/local/bin/dkim2-milter`, so nothing under
 
 **Snapshots:** `/var/spool/dkim2/snapshots/`
 
+**-11 behaviour (Mail::DKIM2 0.38) — not deployed on this box; notes for
+the deploy** (the sections below describe the -09 box unless they name -11):
+- **Null body Recipes.** A verifier accepts a signed `"b":null` instance
+  only from the `d=` domains given with `--accept-localpass`. A message that
+  verifies and has one from a listed domain is `localpass`, with the detail
+  `Message-Instance m=<x> has a null recipe`; A-R says `dkim2=localpass`.
+  From any other domain it is `PERMERROR: Message-Instance m=<x> has a null
+  recipe`, as under -09, found after the other checks. The units give no
+  `--accept-localpass`, so every signed null is that PERMERROR on this box.
+  The outbound milter still signs over this host's own unsigned null. It
+  rejects a null that arrived already signed:
+  `550 5.7.1 not signing: upstream DKIM2 chain result=permerror
+  (PERMERROR: Message-Instance m=<x> has a null recipe), set by <domain>`.
+  `X-DKIM2-Arrival` is `localpass` only for a listed domain; the outbound
+  milter treats it as it treats `pass`.
+- **A body change needs a From change (-11 §11.2).** The outbound milter
+  rejects a signed post whose unsigned instance changes the body and keeps a
+  From outside the signing domain: `550 5.7.1 not signing: Message-Instance
+  m=<x> From header field is unchanged`. Verifiers report the same text as a
+  PERMERROR. The lists with `dkim2_message_instance` on rewrite From
+  already. The stock-Mailman lists have `munge_from` set (below).
+- **One hop, one instance.** The outbound milter replaces this host's
+  unsigned instances above the signatures with one. A DKIM2-signed post to a
+  stock-Mailman list leaves with `m=1` and one `m=2` ("Stock-Mailman test
+  lists" below describes this), where the -09 box sends `m=2` (wrap) and
+  `m=3` (list).
+- **Algorithms.** Verifiers accept `nistp384-sha384` (`k=nistp384`). The
+  box's keys stay RSA and Ed25519.
+- **DKIM2Verify** (not run on this box) follows
+  draft-gondwana-dkim2-authres-03: `header.d` is the `d=` of the `i=1`
+  signature, and `header.i` is given only for a failure.
+
 **-09 behaviour (Mail::DKIM2 0.29) — deployment notes:**
 - **Null body Recipes.** Every verifier gives a `"b":null` instance
   `PERMERROR: Message-Instance m=<x> has a null recipe`. The outbound milter
@@ -1537,6 +1569,14 @@ the Python, Go and C verifiers and the browser JS verifier) must give
 `permerror (PERMERROR: Message-Instance m=2 has a null recipe)`, and a
 receiver's A-R says `dkim2=permerror`. The capture still shows the outbound
 milter signed the list's own null (`i=2; m=2` present).
+
+Under -11 (§13.1, §14.2; Mail::DKIM2 0.38, not deployed on this box) the
+same capture must give the same `permerror` at every verifier run without
+`--accept-localpass`, and the box's units give none, so a receiver's A-R
+still says `dkim2=permerror`. A verifier given `--accept-localpass` with the
+`d=` of the `i=2` signature must give `localpass (Message-Instance m=2 has a
+null recipe)`. `perl/bin/validate.pl` and the browser verifier accept a null
+from any domain and show `localpass`.
 
 (History: from 0.14 to 0.28 the Perl verifier, the validator and the browser
 verifier walked the header history past the null and gave `pass (i=1..2

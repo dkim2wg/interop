@@ -22,10 +22,11 @@
 
   function render(rep) {
     out.replaceChildren();
-    var verdict = el('p', 'verdict ' + (rep.overall || 'none'), 'Overall: ' + (rep.overall || 'none'));
+    // validate.css has no .verdict.localpass: a localpass (-11 §13.1) is
+    // amber, like the "warn" verdict.
+    var overall = rep.overall || 'none';
+    var verdict = el('p', 'verdict ' + (overall === 'localpass' ? 'warn' : overall), 'Overall: ' + overall);
     out.appendChild(verdict);
-    // Draft -09 §14.2: a null body Recipe is a PERMERROR ("has a null
-    // recipe"), shown in the summary; there is no "not fully verified" pass.
     if (rep.summary) out.appendChild(el('p', 'muted', rep.summary));
     (rep.levels || []).forEach(function (lvl) {
       var cls = lvl.result === 'pass' ? 'pass'
