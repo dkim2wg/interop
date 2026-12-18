@@ -1,0 +1,12 @@
+DKIM2-Signature: i=1; m=1; t=1766000000; d=test1.dkim2.com;
+	mf=PGFAdGVzdDEuZGtpbTIuY29tPg==;
+	rt=PGxpc3RAdGVzdDIuZGtpbTIuY29tPg==;
+	s=nistp384:nistp384-sha384:op/zdFUJQPmOZSEovYFlgACd8T5pvMHLgVdn+
+	W2XMYkMakFSv2l2BoUoQXuCEJQBrqgXxDY4/lqQdTEIzTMiVrUwWqkHwBFFs9ww6
+	V8E75rnQLCkM6CUmOItZUrw7Skk;
+Message-Instance: m=1; h=sha256:PuYoDx6+h++oBgm9UF4FVP/9h7zweyDgV/n2IIa2zIQ=:DJJ/YOCzr01Qt9gISu2aZ++1kfZEgNkwnaQLLf8HrU4=;
+From: Author <a@test1.dkim2.com>
+To: list@test2.dkim2.com
+Subject: a post
+
+hello list

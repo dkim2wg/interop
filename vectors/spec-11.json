@@ -1,0 +1,73 @@
+{
+   "cases" : [
+      {
+         "description" : "nistp384-sha384 at i=1 (section 3.4)",
+         "file" : "spec-11/nistp384.eml",
+         "name" : "nistp384",
+         "result" : "pass"
+      },
+      {
+         "description" : "a nistp384-sha384 signature over other octets",
+         "detail" : "FAIL: DKIM2-Signature i=1 selector nistp384 incorrect signature",
+         "file" : "spec-11/nistp384-wrong-input.eml",
+         "name" : "nistp384-wrong-input",
+         "result" : "fail"
+      },
+      {
+         "accept_localpass" : [
+            "test2.dkim2.com"
+         ],
+         "description" : "a signed Null Recipe at m=2, set by a domain the verifier accepts (section 13.1)",
+         "detail" : "Message-Instance m=2 has a null recipe",
+         "file" : "spec-11/localpass.eml",
+         "name" : "localpass",
+         "result" : "localpass"
+      },
+      {
+         "accept_localpass" : [
+            "test1.dkim2.com",
+            "lists.test2.dkim2.com",
+            "dkim2.com"
+         ],
+         "description" : "the same message, the verifier accepting other domains (section 14.2)",
+         "detail" : "PERMERROR: Message-Instance m=2 has a null recipe",
+         "file" : "spec-11/localpass.eml",
+         "name" : "null-recipe-unlisted",
+         "result" : "permerror"
+      },
+      {
+         "description" : "m=2 changes the body and keeps another domain's From (section 11.2)",
+         "detail" : "PERMERROR: Message-Instance m=2 From header field is unchanged",
+         "file" : "spec-11/from-unchanged.eml",
+         "name" : "from-unchanged",
+         "result" : "permerror"
+      },
+      {
+         "description" : "m=2 changes the body and From together",
+         "file" : "spec-11/from-changed.eml",
+         "name" : "from-changed",
+         "result" : "pass"
+      },
+      {
+         "description" : "m=2 changes the body, by the From domain itself",
+         "file" : "spec-11/from-kept-own-domain.eml",
+         "name" : "from-kept-own-domain",
+         "result" : "pass"
+      },
+      {
+         "description" : "m=2 changes only the Subject and keeps From",
+         "file" : "spec-11/from-kept-headers-only.eml",
+         "name" : "from-kept-headers-only",
+         "result" : "pass"
+      },
+      {
+         "description" : "m=2 changes the body, m=3 changes From, one signature over both",
+         "detail" : "PERMERROR: Message-Instance m=2 From header field is unchanged",
+         "file" : "spec-11/from-changed-later.eml",
+         "name" : "from-changed-later",
+         "result" : "permerror"
+      }
+   ],
+   "draft" : "draft-ietf-dkim-dkim2-spec-11",
+   "note" : "Verify each file with the timestamp check off and keys from dns.json. accept_localpass lists the domains whose Null Recipes the verifier accepts (none when absent). detail is the first error string, given when result is not pass."
+}
