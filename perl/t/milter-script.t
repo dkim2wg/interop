@@ -236,8 +236,8 @@ sub apply_mods {
 }
 
 sub verify {
-    my ($raw) = @_;
-    my $v = Mail::DKIM2::Verifier->new;
+    my ($raw, %o) = @_;
+    my $v = Mail::DKIM2::Verifier->new(%o);
     $v->set_pubkey_callback(DKIM2TestKeys::pubkey_callback());
     $v->PRINT($raw); $v->CLOSE;
     return $v;
@@ -512,16 +512,20 @@ sub info_values {
 }
 
 {
+    my $post = null_list_post();
     my ($verdict, $mods) = run_milter(
         from => 'list-bounces@test2.dkim2.com', rcpt => ['subscriber@example.org'],
-        message => null_list_post());
+        message => $post);
     is($verdict, 'c', 'own null body: milter continues');
     is(scalar(inserted($mods, 'DKIM2-Signature')), 1, 'own null body: signed') or diag(milter_log());
     like(join("\n", info_values($mods)), qr/action=null-body-recipe/,
         'own null body: X-DKIM2-Info records null-body-recipe');
-    is(verify(assemble(null_list_post(), $mods))->result_detail,
+    is(verify(assemble($post, $mods), AcceptLocalPass => ['test2.dkim2.com'])->result_detail,
+       'localpass (Message-Instance m=2 has a null recipe)',
+       'own null body: a receiver that accepts the list gets localpass');
+    is(verify(assemble($post, $mods))->result_detail,
        'permerror (PERMERROR: Message-Instance m=2 has a null recipe)',
-       'own null body: a receiver gets the -09 PERMERROR');
+       'own null body: any other receiver gets permerror');
 
     # The list also changed To, and its header Recipe hides that: refused
     # by the header-history walk.
@@ -533,7 +537,7 @@ sub info_values {
 
 # --- 5b. The same null m=2, but the list domain signed it (i=2, m=2) ---
 # A forwarder (test3) relays the list post unchanged. The null is upstream's
-# and fails verification (-09: "has a null recipe"), so the milter refuses:
+# and makes the chain localpass, so without --accept-localpass the milter refuses:
 # 550, since the message carries a DKIM2-Signature.
 {
     my $post = null_list_post();
@@ -552,6 +556,26 @@ sub info_values {
     is(scalar(inserted($mods, 'DKIM2-Signature')), 0, 'signed null top: not signed');
     like(reply_of($mods), qr/^550 5\.7\.1 not signing: .*has a null recipe/,
         'signed null top: the reply says why');
+
+    my (undef, $sock_lp) = spawn_milter(extra => ['--accept-localpass', 'example.org,test2.dkim2.com']);
+    ok(-S $sock_lp, '--accept-localpass: the milter starts') or BAIL_OUT("milter never came up");
+    ($verdict, $mods) = run_milter(sock => $sock_lp,
+        from => 'fwd@test3.dkim2.com', rcpt => ['user@example.org'],
+        message => $signed_post);
+    is($verdict, 'c', '--accept-localpass: signed null top continues');
+    is(scalar(inserted($mods, 'DKIM2-Signature')), 1, '--accept-localpass: signed')
+        or diag(milter_log());
+    is(verify(assemble($signed_post, $mods), AcceptLocalPass => ['test2.dkim2.com'])->result_detail,
+       'localpass (Message-Instance m=2 has a null recipe)',
+       '--accept-localpass: a receiver that accepts the list gets localpass');
+
+    my (undef, $sock_other) = spawn_milter(extra => ['--accept-localpass', 'test1.dkim2.com']);
+    ($verdict, $mods) = run_milter(sock => $sock_other,
+        from => 'fwd@test3.dkim2.com', rcpt => ['user@example.org'],
+        message => $signed_post);
+    is($verdict, 'y', '--accept-localpass for another domain: rejected');
+    like(reply_of($mods), qr/has a null recipe\), set by test2\.dkim2\.com/,
+        '... the reply names the domain that set the null');
 }
 
 {
@@ -1242,6 +1266,35 @@ sub arrival_of { my ($raw) = @_; [ $raw =~ /^X-DKIM2-Arrival:[ \t]*(\S+)/mgi ] }
     is($v, 'y', 'another message\'s snapshot: rejected');
     like(reply_of($mods), qr/^550 5\.7\.1 not signing: the snapshot is not of this message/,
         'another message\'s snapshot: 550 says why');
+}
+
+# A localpass from a listed domain is vouched for like a pass, by the edge
+# milter and by an internal one behind it: the wrap instance the edge added
+# is this host's own there.
+{
+    my @accept = ('--accept-localpass', 'test2.dkim2.com');
+    my (undef, $edge)  = spawn_milter(mode => 'inbound', extra => ['--wrap-single-part', @accept]);
+    my (undef, $inner) = spawn_milter(mode => 'inbound',
+        extra => ['--no-envelope-check', '--wrap-single-part', @accept]);
+    my $post = null_list_post();
+    my $s = Mail::DKIM2::Signer->new(
+        Domain => 'test2.dkim2.com', Selector => 'sel1',
+        Key => DKIM2TestKeys::private_key('test2.dkim2.com', 'sel1'),
+        MailFrom => 'list-bounces@test2.dkim2.com', RcptTo => ['subscriber@test3.dkim2.com'],
+        Timestamp => time());
+    $s->PRINT($post); $s->CLOSE;
+    my $signed_post = $s->as_string . $EOL . $post;
+    my ($v, $mods) = run_milter(sock => $edge,
+        from => 'list-bounces@test2.dkim2.com', rcpt => ['subscriber@test3.dkim2.com'],
+        message => $signed_post);
+    my $arrived = apply_mods($signed_post, $mods);
+    is_deeply(arrival_of($arrived), ['localpass'], 'listed localpass: X-DKIM2-Arrival: localpass');
+    is_deeply([mi_numbers($arrived)], [1, 2, 3], 'listed localpass: wrapped as m=3');
+    ($v, $mods) = run_milter(sock => $inner,
+        from => 'list-bounces@test2.dkim2.com', rcpt => ['subscriber@test3.dkim2.com'],
+        message => $arrived);
+    is_deeply(arrival_of(apply_mods($arrived, $mods)), ['localpass'],
+        'listed localpass, internal hop: the edge verdict stands');
 }
 
 # An unsigned post as the edge milter leaves it (m=1 stamped), under a

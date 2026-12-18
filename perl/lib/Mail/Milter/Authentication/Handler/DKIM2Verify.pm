@@ -23,7 +23,8 @@ sub default_config {
         'add_message_instance' => 1,      # compute and add MI header on inbound
         'snapshot_directory'   => undef,  # store message snapshots for egress diffing
         'ignore_header_prefixes' => [],   # our own fields, hashed by neither end (IgnorePrefixes)
-        'check_envelope'       => 1,      # -09 section 14.4: MAIL FROM/RCPT TO against the top signature
+        'check_envelope'       => 1,      # -11 section 14.4: MAIL FROM/RCPT TO against the top signature
+        'accept_localpass'     => [],     # d= whose Null Recipes are accepted (-11 section 13.1)
     };
 }
 
@@ -107,6 +108,7 @@ sub eoh_callback {
         ) : ();
         $verifier = Mail::DKIM2::Verifier->new(
             IgnorePrefixes => $self->_config()->{'ignore_header_prefixes'},
+            AcceptLocalPass => $self->_config()->{'accept_localpass'},
             @envelope,
         );
         $self->_setup_pubkey_callback($verifier);
@@ -223,7 +225,7 @@ sub eom_callback {
         $self->add_auth_header( $header );
 
         # Compute and add Message-Instance header, then store snapshot
-        if ( $result eq 'pass' && $config->{'add_message_instance'} ) {
+        if ( $result =~ /\A(?:pass|localpass)\z/ && $config->{'add_message_instance'} ) {
             $self->_add_mi_and_store();
         }
     };
@@ -401,8 +403,15 @@ module here follows.
         "dns_overrides"        : null,   | Path to dns.json for testing
         "add_message_instance" : 1,      | Compute and add MI header on inbound
         "snapshot_directory"   : null,    | Store message snapshots for egress diffing
-        "check_envelope"       : 1        | MAIL FROM/RCPT TO must match the top signature
+        "check_envelope"       : 1,       | MAIL FROM/RCPT TO must match the top signature
+        "accept_localpass"     : []       | d= whose Null Recipes are accepted
     }
+
+C<accept_localpass> (new in 0.38) lists the signing domains whose Null
+Recipes this host accepts (draft -11 section 13.1). A message that verifies
+and has a Null Recipe under a signature is C<localpass> when every domain
+that set one is listed, and gets a Message-Instance and a snapshot as a
+C<pass> does. With a domain that is not listed it is C<permerror>.
 
 With C<check_envelope> on (the default) the SMTP envelope must match the top
 DKIM2-Signature (-09 section 14.4): MAIL FROM equal to its C<mf=> and every

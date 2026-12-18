@@ -573,6 +573,46 @@ sub signed_dsn_around {
         '  ... naming the recipient it aligned with');
 }
 
+# test1 originates; test2 rewrites the body, records a Null Recipe and
+# forwards to test3. The message is a localpass.
+sub null_twohop {
+    my $raw = "From: Sender <sender\@test1.dkim2.com>\r\nTo: user\@test2.dkim2.com\r\n"
+            . "Subject: hello\r\n\r\nbody line\r\n";
+    my $sign = sub {
+        my ($msg, $domain, $mf, $rt) = @_;
+        my $signer = mk_signer(domain => $domain, mailfrom => $mf, rcptto => [$rt]);
+        $signer->PRINT($msg); $signer->CLOSE;
+        (my $sig = $signer->as_string) =~ s/\r?\n$//;
+        return "$sig\r\n$msg";
+    };
+    my $one = $sign->("Message-Instance: "
+        . Mail::DKIM2::MessageInstance->calculate(Email::MIME->new($raw))->as_string . "\r\n" . $raw,
+        'test1.dkim2.com', 'sender@test1.dkim2.com', 'user@test2.dkim2.com');
+    my $mod = $one . "rewritten\r\n";
+    my $mi2 = Mail::DKIM2::MessageInstance->calculate(Email::MIME->new($mod), Email::MIME->new($one));
+    $mi2->set_null_body_recipe;
+    return $sign->("Message-Instance: " . $mi2->as_string . "\r\n" . $mod,
+        'test2.dkim2.com', 'user@test2.dkim2.com', 'dest@test3.dkim2.com');
+}
+
+{
+    # -11 section 16.4 tests the header fields of the returned message, and
+    # its body only when present: a localpass, whose body section 16.3 has
+    # removed, authenticates as a pass does.
+    for my $headers_only (1, 0) {
+        my $auth = Mail::DKIM2::DSN->authenticate(
+            Message => signed_dsn_around(null_twohop(), domain => 'test3.dkim2.com',
+                                         headers_only => $headers_only),
+            PubkeyCallback => $CB, SkipTimestampCheck => 1,
+        );
+        my $what = $headers_only ? 'header fields only' : 'the whole message';
+        is($auth->{result}, 'localpass', "a returned localpass ($what) is reported as one")
+            or diag($auth->{details});
+        ok($auth->{ok}, '  ... and the DSN authenticates')
+            or diag("$auth->{details} / $auth->{dsn_details} / $auth->{alignment_detail}");
+    }
+}
+
 {
     # The same DSN signed by a domain the message was never sent to: every
     # signature verifies and the returned message is intact, so nothing but

@@ -17,6 +17,7 @@ use Mail::DKIM2::Common qw(
     unkeyable_signature_error
     valid_sequence
 );
+use Mail::DKIM2::Address ();
 use Mail::DKIM2::HeaderParser;
 use Mail::DKIM2::Signature;
 use Mail::DKIM2::MessageInstance;
@@ -208,6 +209,43 @@ sub covered_m {
     return $covered;
 }
 
+# null_recipe_signers(): for each instance a signature covers that has a
+# Null Recipe, ascending, { m => its m=, domain => the d= of the signature
+# that first covered it } -- the lowest i= whose m= is at least that m=, the
+# hop that answers for the instance (-11 section 11 picks the signature for
+# a changed From the same way). An instance that does not parse has none.
+sub null_recipe_signers {
+    my ($self) = @_;
+    my @sigs = grep { defined $_->version } $self->signatures;
+    my @found;
+    for my $m ($self->instance_numbers) {
+        my $mi = $self->instance($m);
+        next unless $mi && $mi->unrecoverable;
+        my ($first) = grep { $_->version >= $m } @sigs;
+        next unless $first;
+        push @found, { m => $m, domain => $first->domain };
+    }
+    return @found;
+}
+
+# unaccepted_null_recipes(\@domains): the null_recipe_signers entries whose
+# domain is not one of @domains. The match is exact, as A-labels, whatever
+# the case: a listed domain does not cover its subdomains.
+sub unaccepted_null_recipes {
+    my ($self, $domains) = @_;
+    Carp::croak("AcceptLocalPass must be an arrayref of domains")
+        if defined $domains && ref $domains ne 'ARRAY';
+    my %ok = map { _domain_key($_) => 1 } @{ $domains || [] };
+    return grep { !$ok{ _domain_key($_->{domain}) } } $self->null_recipe_signers;
+}
+
+sub _domain_key {
+    my ($domain) = @_;
+    my $key = Mail::DKIM2::Address::to_alabel($domain // '') =~ tr/A-Z/a-z/r;
+    $key =~ s/\.\z//;
+    return $key;
+}
+
 # unsigned_instances(): the m= of every instance above covered_m, ascending.
 sub unsigned_instances {
     my ($self) = @_;
@@ -392,6 +430,20 @@ order, or the highest (undef if none).
 
 The highest C<m=> any signature names, or 0: instances 1 to that are signed
 (-09 section 10.2).
+
+=head2 null_recipe_signers()
+
+One C<< { m => $m, domain => $d } >> for each Message-Instance a signature
+covers that has a Null Recipe, in ascending C<m=> order: C<$d> is the C<d=>
+of the lowest C<i=> signature whose C<m=> is at least C<$m>, the hop that
+added the instance. New in 0.38.
+
+=head2 unaccepted_null_recipes(\@domains)
+
+The L</null_recipe_signers()> entries whose domain is not in C<@domains>.
+A domain matches exactly, as an A-label and whatever its case; a listed
+domain does not cover its subdomains. The Verifier's C<AcceptLocalPass>
+decides with it. New in 0.38.
 
 =head2 unsigned_instances()
 

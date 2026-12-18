@@ -210,16 +210,15 @@ sub _report_once {
     # Overall verdict from the full verifier (includes the §14.7 deep MI walk).
     # Timestamp age is graded per-signature as a soft 'warn' below, so it must
     # not hard-fail the crypto verdict here.
-    my $v = Mail::DKIM2::Verifier->new(PolicyCallback => $POLICY_CB);
+    my $v = Mail::DKIM2::Verifier->new(PolicyCallback => $POLICY_CB, AcceptAnyLocalPass => 1);
     $v->skip_timestamp_check(1);
     $v->set_pubkey_callback($cb);
     eval { $v->PRINT($text); $v->CLOSE; 1 };
     die $@ if ref $@;
     my $ov = $v->result // 'fail';
     $res{summary} = $v->result_detail // '';
-    $res{overall} = $ov eq 'pass' ? 'pass' : ($ov eq 'none' ? 'none' : 'fail');
-    # Deprecated (0.29): a null body Recipe is now a PERMERROR (-09 contract
-    # E2), so this is true exactly for a pass.
+    $res{overall} = $ov =~ /\A(?:pass|localpass|none)\z/ ? $ov : 'fail';
+    # True exactly for a pass: a localpass has a Null Recipe.
     $res{fully_verified} = $v->fully_verified;
 
     # The walk below parses the message again for every level, so it is
@@ -443,7 +442,7 @@ sub _sig_level {
     # not necessarily the true top of the whole chain. Verifier.pm's top-nd=
     # rejection must not fire here; the real top-of-chain check is done
     # separately below against $sig_by_i (the full, original signature set).
-    my $vv = Mail::DKIM2::Verifier->new(PolicyCallback => $POLICY_CB);
+    my $vv = Mail::DKIM2::Verifier->new(PolicyCallback => $POLICY_CB, AcceptAnyLocalPass => 1);
     $vv->skip_timestamp_check(1);
     $vv->mid_process(1);
     $vv->headers_only(1) if $hdr_only;   # body lost below a null Recipe
@@ -451,7 +450,7 @@ sub _sig_level {
     eval { $vv->PRINT($work->as_string); $vv->CLOSE; 1 };
     die $@ if ref $@;
     my $r = $vv->result // 'fail';
-    my $crypto = ($r eq 'pass') ? 'pass' : 'fail';
+    my $crypto = ($r eq 'pass' || $r eq 'localpass') ? 'pass' : 'fail';
     $lvl{result} = $crypto;
     $lvl{detail} = ($vv->result_detail // $lvl{detail}) unless $crypto eq 'pass';
     # Crypto verified but timestamp old/future -> soft amber warning.

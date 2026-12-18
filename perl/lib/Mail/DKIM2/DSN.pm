@@ -124,7 +124,7 @@ sub may_generate {
     my $mf = $top->mail_from;
     return (0, 'the top DKIM2-Signature mf= is <>, so no DSN may be sent')
         if !defined $mf || $mf =~ /\A<\s*>\z/;
-    my $v = Mail::DKIM2::Verifier->new(
+    my $v = Mail::DKIM2::Verifier->new(AcceptAnyLocalPass => 1,
         map { exists $args{$_} ? ($_ => $args{$_}) : () } qw(PubkeyCallback Resolver));
     $v->skip_timestamp_check(1) if $args{SkipTimestampCheck};
     $v->load($text);
@@ -359,7 +359,7 @@ sub authenticate {
     my $embedded = _embedded($orig_part);
     my $top = _top_sig($embedded);
 
-    my $v = Mail::DKIM2::Verifier->new(%key_source);
+    my $v = Mail::DKIM2::Verifier->new(%key_source, AcceptAnyLocalPass => 1);
     $v->headers_only(1) if $headers_only;
     $v->skip_timestamp_check(1) if $args{SkipTimestampCheck};
     (my $text = $embedded->as_string) =~ s/\r?\n/\r\n/g;
@@ -385,7 +385,10 @@ sub authenticate {
     # such, so a caller can relay it as the legacy bounce it is, but it is not
     # ok: anyone holding a copy of the returned message could have written
     # it, and point 1 has no d= to align.
-    my $ok = (($v->result // '') eq 'pass')
+    # Section 16.4 tests the returned message's header fields, and its body
+    # only when present: a localpass (a Null Recipe upstream, whose body
+    # section 16.3 removes) counts as a pass does.
+    my $ok = (($v->result // '') =~ /\A(?:pass|localpass)\z/)
           && $dsn_result eq 'pass'
           && ($alignment ne 'fail');
 
@@ -430,7 +433,7 @@ sub propagate {
         );
         unless ($auth->{ok}) {
             croak "propagate: DSN did not authenticate (§16.4), not propagating: "
-                . (($auth->{result} // '') ne 'pass'
+                . (($auth->{result} // '') !~ /\A(?:pass|localpass)\z/
                      ? ($auth->{details} // $auth->{result} // 'unknown')
                      : $auth->{alignment_detail});
         }

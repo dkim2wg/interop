@@ -60,7 +60,7 @@ my %common = (
 
 sub reflected_verifies {
     my ($text) = @_;
-    my $v = Mail::DKIM2::Verifier->new; $v->skip_timestamp_check(1);
+    my $v = Mail::DKIM2::Verifier->new(AcceptAnyLocalPass => 1); $v->skip_timestamp_check(1);
     $v->set_pubkey_callback($cb); $v->PRINT($text); $v->CLOSE;
     return $v->result;
 }
@@ -150,8 +150,8 @@ for my $case (
     ok($rtag, 'redacted: top MI has an r= tag');
     like(decode_base64($rtag), qr/"b"\s*:\s*null/, 'redacted: null body recipe');
 
-    is(reflected_verifies($r->{message}), 'permerror',
-       'redacted: the reflected message is a PERMERROR (-09: has a null recipe)');
+    is(reflected_verifies($r->{message}), 'localpass',
+       'redacted: the reflected message is a localpass');
 
     my $undone = Mail::DKIM2::MessageInstance->undo(Email::MIME->new($r->{message}));
     like($undone->body_raw, qr/Reflected and signed/, 'redacted: body NOT recoverable (footer remains)');

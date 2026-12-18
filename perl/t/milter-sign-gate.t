@@ -140,7 +140,7 @@ sub assemble {
 
 sub verify_out {
     my ($msg, $ignore) = @_;
-    my $v = Mail::DKIM2::Verifier->new(PubkeyCallback => $PUBKEY_CB,
+    my $v = Mail::DKIM2::Verifier->new(PubkeyCallback => $PUBKEY_CB, AcceptAnyLocalPass => 1,
         ($ignore ? (IgnorePrefixes => $ignore) : ()));
     $v->PRINT($msg); $v->CLOSE;
     return $v->result_detail;
@@ -343,9 +343,9 @@ expect_refuse('mi-only-broken (allow_null_body_recipe)',
             map { $_->[1] // '' } @{$h2->{_log}}),
        'no munge: the log names the From domain and d= (final review I3)');
 }
-my $NULL2 = qr/^permerror \(PERMERROR: Message-Instance m=2 has a null recipe\)$/;
+my $NULL2 = qr/^localpass \(Message-Instance m=2 has a null recipe\)$/;
 # Unsigned m=1 + null m=2 restart as one m=1, whose body Recipe is null.
-my $NULL1 = qr/^permerror \(PERMERROR: Message-Instance m=1 has a null recipe\)$/;
+my $NULL1 = qr/^localpass \(Message-Instance m=1 has a null recipe\)$/;
 expect_sign('mi-only-null', list_post(null => 1, unsigned => 1),
     'test2.dkim2.com', 1, _want => $NULL1);
 {
@@ -405,6 +405,10 @@ expect_sign('mi-only-null', list_post(null => 1, unsigned => 1),
         'list-bounces@test2.dkim2.com', 'subscriber@test3.dkim2.com');
     my ($h) = expect_refuse('null-top-signed', $msg, 'test3.dkim2.com', 'upstream-chain');
     like($h->{_reject} // '', qr/has a null recipe/, 'null-top-signed: the 550 says why');
+    expect_sign('null-top-signed, accept_localpass', $msg, 'test3.dkim2.com', 3,
+        accept_localpass => ['test2.dkim2.com'], _want => $NULL2);
+    expect_refuse('null-top-signed, accept_localpass for another domain', $msg,
+        'test3.dkim2.com', 'upstream-chain', accept_localpass => ['test1.dkim2.com']);
 }
 
 # --- fake coverage: a junk DKIM2-Signature claiming m=2 is no cover -----------------

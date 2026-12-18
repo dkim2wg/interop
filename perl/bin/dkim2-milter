@@ -88,6 +88,7 @@ GetOptions(\%opts,
     'snapshot-dir=s',
     'dns-json=s',
     'allow-null-body-recipe',
+    'accept-localpass=s@',
     'max-recipe-literals=i',
     'wrap-single-part',
     'no-envelope-check',
@@ -106,6 +107,19 @@ if (defined $opts{'max-recipe-literals'} && $opts{'max-recipe-literals'} < 0) {
 warn "dkim2-milter: --allow-null-body-recipe is deprecated and does nothing: "
    . "an unsigned null body Recipe is always signed (Mail::DKIM2 0.29)\n"
     if $opts{'allow-null-body-recipe'};
+
+# The domains whose Null Recipes this host accepts (-11 section 13.1): a
+# chain that verifies with one is localpass when every domain that set one
+# is listed, and a PERMERROR otherwise.
+my @ACCEPT_LOCALPASS = grep { length }
+    map { split /[\s,]+/ } @{ $opts{'accept-localpass'} || [] };
+
+# True when this host vouches for and signs over a message that arrived with
+# the verdict $word. A localpass is one whose Null Recipes were accepted.
+sub _vouched {
+    my ($word) = @_;
+    return $word =~ /\A(?:pass|localpass|none)\z/ ? 1 : 0;
+}
 
 $opts{socket}    //= 'unix:/var/run/dkim2-milter.sock';
 $opts{algorithm} //= 'rsa-sha256';
@@ -390,13 +404,13 @@ sub cb_eom {
     # X-DKIM2-Arrival says how the chain verified when the message arrived
     # from outside. Only an inbound milter on this host writes one, and it
     # never leaves: every mode removes it on sight (inbound adds its own).
-    # A verdict other than pass or none is final. The outbound milter does
-    # not sign such a message, and an inbound milter on an internal hop
+    # A verdict this host does not vouch for (_vouched) is final. The
+    # outbound milter does not sign such a message, and an inbound milter on an internal hop
     # (--no-envelope-check: it cannot see the envelope the message arrived
     # in) hands it on rather than replace it with a better one of its own.
     # The edge milter believes none: there the message is arriving from
     # outside.
-    my ($arrival_bad) = grep { !/\A(?:pass|none)\z/ }
+    my ($arrival_bad) = grep { !_vouched($_) }
                         map { /\A([a-z]{1,20})\z/ ? $1 : 'permerror' }
                         _strip_header($ctx, $priv, \$message, 'X-DKIM2-Arrival');
     undef $arrival_bad if $inbound && $check_envelope;
@@ -443,10 +457,11 @@ sub cb_eom {
         warn "dkim2-milter: verify $msgid result=$result\n";
 
         # The verdict as one word, for the hops behind us. Only pass and
-        # none are vouched for: a snapshot, an instance of ours, a wrap.
+        # none (and localpass, which --accept-localpass allowed) are vouched for: a
+        # snapshot, an instance of ours, a wrap.
         my ($arrival_word) = $result =~ /\A([a-z]+)/;
         $arrival_word = $arrival_bad // $arrival_word // 'permerror';
-        my $vouched = $arrival_word =~ /\A(?:pass|none)\z/;
+        my $vouched = _vouched($arrival_word);
         $ctx->insheader('X-DKIM2-Arrival', $arrival_word, 0);
 
         # Build the A-R and X-DKIM2-Info headers we're about to add.
@@ -680,6 +695,7 @@ sub cb_eom {
             Mail::DKIM2::Gate->check($sign_msg,
                 (defined $gate_sd ? (SigningDomain => $gate_sd) : ()),
                 (defined $arrival_verdict ? (VerifyResult => $arrival_verdict) : ()),
+                AcceptLocalPass => \@ACCEPT_LOCALPASS,
                 _gate_pubkey_cb());
         };
         unless ($gate) {
@@ -787,8 +803,9 @@ sub cb_eom {
                    . "a=$sign_config->{algorithm} sel=$sign_config->{selector}\n";
                 # Informational: we signed over this hop's own null body
                 # Recipe (an unsigned one, our own diff's included: the gate
-                # sees this hop's instance as unsigned too). The message
-                # will PERMERROR downstream, but our header changes are signed.
+                # sees this hop's instance as unsigned too). A receiver
+                # that accepts our Null Recipes reports localpass; our header
+                # changes are signed.
                 $ctx->insheader('X-DKIM2-Info',
                     _milter_value(_dkim2_info("null-body-recipe")), 0)
                     if $gate->{unsigned_null};
@@ -967,20 +984,23 @@ sub _start_verify {
     my $raw_hdrs = $priv->{raw_hdrs};
     my $state = {};
     eval {
-        my $verifier = Mail::DKIM2::Verifier->new($check_envelope ? (
-            MailFrom => '<' . ($priv->{env_from} // '') . '>',
-            RcptTo   => [ map { "<$_>" } @{ $priv->{env_rcpt} || [] } ],
-        ) : ());
-        my %cb = _gate_pubkey_cb();
-        $verifier->set_pubkey_callback($cb{PubkeyCallback}) if $cb{PubkeyCallback};
-        # Behind an inbound milter of ours that gave pass or none (an
+        # Behind an inbound milter of ours that vouched for the message (an
         # internal hop: --no-envelope-check), a Message-Instance nobody has
         # signed is this host's own -- the m=1 that milter stamped -- and
-        # not a broken chain.
-        my @arrived = map { $_->[1] } grep { lc $_->[0] eq 'x-dkim2-arrival' } @{$priv->{headers}};
-        $verifier->allow_unsigned_mi(1)
-            if !$check_envelope
-            && @arrived && !grep { !/\A\s*(?:pass|none)\s*\z/ } @arrived;
+        # not a broken chain, and a localpass is one that milter accepted.
+        my @arrived = map { $_->[1] =~ s/\A\s+//r =~ s/\s+\z//r }
+            grep { lc $_->[0] eq 'x-dkim2-arrival' } @{$priv->{headers}};
+        my $vouched = !$check_envelope && @arrived && !grep { !_vouched($_) } @arrived;
+        my $verifier = Mail::DKIM2::Verifier->new(
+            AcceptLocalPass    => \@ACCEPT_LOCALPASS,
+            AcceptAnyLocalPass => ($vouched && grep { $_ eq 'localpass' } @arrived) ? 1 : 0,
+            $check_envelope ? (
+                MailFrom => '<' . ($priv->{env_from} // '') . '>',
+                RcptTo   => [ map { "<$_>" } @{ $priv->{env_rcpt} || [] } ],
+            ) : ());
+        my %cb = _gate_pubkey_cb();
+        $verifier->set_pubkey_callback($cb{PubkeyCallback}) if $cb{PubkeyCallback};
+        $verifier->allow_unsigned_mi(1) if $vouched;
         $state->{verifier} = $verifier;
         $verifier->PRINT(join('', grep { !/\AX-DKIM2-Snapshot[ \t]*:/i } @$raw_hdrs)
                          . "\015\012");
@@ -1384,6 +1404,20 @@ mail from them is signed, not verified.  For example
 C<--internal-hosts 192.0.2.0/24,2001:db8::/32>.  Not needed for clients that
 use SMTP AUTH.
 
+=item B<--accept-localpass> I<DOMAIN>[,I<DOMAIN>...]
+
+Repeatable.  The signing domains (C<d=>) whose Null Recipes this host
+accepts.  A Null Recipe says an earlier hop changed the body and the
+original cannot be rebuilt (draft -11 section 13.1).  A message that
+verifies with one is C<localpass> when every Null Recipe on it was set by a
+domain listed here, matched exactly (a listed domain does not cover its
+subdomains): Authentication-Results says C<dkim2=localpass>, and an outbound
+milter signs over it.  With a domain that is not listed the message is a
+C<permerror> (C<Message-Instance m=E<lt>xE<gt> has a null recipe>): it is
+not signed, and one that arrived with a DKIM2-Signature is rejected with
+550 5.7.1.  List only domains you trust to rewrite a body unseen, and only
+when the next hop has agreed to take such mail.
+
 =item B<--authserv-id> I<ID>
 
 The authserv-id (RFC 8601) in the C<Authentication-Results> this milter
@@ -1494,8 +1528,9 @@ C<X-DKIM2-Info: action=removed-unsigned-mi=...;>.
 
 Deprecated in 0.29 and does nothing beyond a warning at startup. A
 Message-Instance with a null body Recipe that no upstream DKIM2-Signature
-covers (a null this host is introducing) is always signed: the message will
-be a PERMERROR at every verifier (draft -09 sections 13 and 14.2), but the
+covers (a null this host is introducing) is always signed: a verifier
+that accepts this domain's Null Recipes reports the message as C<localpass>
+(draft -11 section 13.1), any other as a PERMERROR, and the
 header changes this host made are signed.  The milter then adds the
 informational C<X-DKIM2-Info: action=null-body-recipe;>.  A null that
 arrived already signed fails the upstream verification and is refused like

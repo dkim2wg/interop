@@ -10,14 +10,15 @@
 #   dkim2sign -s SELECTOR -d DOMAIN -k KEYFILE [--mailfrom '<a@b>']
 #                [--rcptto '<c@d>']... [--timestamp N] [--next-domain D]
 #                [--flag F]... [--exploded] [--parent-from D]... [--allow-null-body-recipe]
-#                [--ignore-timestamps] [--dns-json PATH] [MESSAGE|-]
+#                [--accept-localpass D]... [--ignore-timestamps] [--dns-json PATH]
+#                [MESSAGE|-]
 #
 # Before extending an existing DKIM2 chain it runs the same verify-before-sign
 # gate as dkim2-milter (Mail::DKIM2::Gate): the upstream signatures must
 # verify and the Message-Instance chain must undo cleanly. A null body Recipe
 # on an UNSIGNED Message-Instance (m= above every signature's m=, top or not:
-# this hop's own) is signed; a null an upstream domain already signed fails
-# the upstream verification. --allow-null-body-recipe is deprecated and does
+# this hop's own) is signed; a null an upstream domain already signed is
+# signed over only when --accept-localpass names the domain that set it. --allow-null-body-recipe is deprecated and does
 # nothing (0.29). A top signature carrying
 # nd= is extended only when nd= equals DOMAIN. On refusal it prints the reason
 # on stderr and exits 1 with nothing on stdout.
@@ -46,6 +47,7 @@ my $mailfrom = '<>';
 my $hash_algs = 'sha256';
 my (@rcptto, @flags, @parent_from);
 my ($allow_null, $ignore_ts, $dns_json, $exploded);
+my @accept_localpass;
 $dns_json = $ENV{DKIM2_DNS_JSON} if defined $ENV{DKIM2_DNS_JSON} && length $ENV{DKIM2_DNS_JSON};
 
 GetOptions(
@@ -61,6 +63,7 @@ GetOptions(
     'parent-from=s'   => \@parent_from,
     'hash=s'          => \$hash_algs,
     'allow-null-body-recipe' => \$allow_null,
+    'accept-localpass=s'     => \@accept_localpass,
     'ignore-timestamps'      => \$ignore_ts,
     'dns-json=s'      => \$dns_json,
 ) or die _usage();
@@ -95,7 +98,8 @@ $raw =~ s/\n/\r\n/g;
 # as before.
 warn "dkim2sign: --allow-null-body-recipe is deprecated and does nothing (0.29)\n"
     if $allow_null;
-my %gate_opts = (SkipTimestampCheck => $ignore_ts, SigningDomain => $domain);
+my %gate_opts = (SkipTimestampCheck => $ignore_ts, SigningDomain => $domain,
+                 AcceptLocalPass => \@accept_localpass);
 if ($dns_json) {
     require JSON;
     my $dns = do {
@@ -183,6 +187,9 @@ usage: $0 -s SELECTOR -d DOMAIN -k KEYFILE [options] [MESSAGE|-]
                      (-09 sections 7.1 item 4, 11.1); repeatable; no DNS lookup
       --allow-null-body-recipe  deprecated (0.29), does nothing: this hop's own
                      null body Recipe is always signed
+      --accept-localpass D  accept a Null Recipe set by signing domain D
+                     (-11 section 13.1): an upstream chain that verifies with
+                     one is signed over when every such d= is listed; repeatable
       --ignore-timestamps  do not fail an upstream signature for its t= age
       --dns-json PATH  answer key lookups from an interop dns.json (default \$DKIM2_DNS_JSON)
       --hash A       hash algorithm(s) for Message-Instance h=: sha256|sha512|both (default sha256)

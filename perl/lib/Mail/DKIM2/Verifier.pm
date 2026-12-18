@@ -59,7 +59,8 @@ sub _now { Time::HiRes::time() }
 sub known_options {
     return qw(SkipTimestampCheck AllowUnsignedMI MidProcess HeadersOnly
               PubkeyCallback PolicyCallback Resolver IgnorePrefixes NextDomainOK
-              InstancesOnly MailFrom RcptTo AcceptedAt);
+              InstancesOnly MailFrom RcptTo AcceptedAt AcceptLocalPass
+              AcceptAnyLocalPass);
 }
 
 sub init {
@@ -72,10 +73,14 @@ sub init {
     $self->{result}              = undef;
     $self->{details}             = undef;
     $self->{diagnostic}          = undef;
+    $self->{_null_m}             = undef;
+    $self->{_null_refused}       = undef;
     # Options the constructor was given stay; the rest get their defaults.
     $self->{$_} //= 0 for qw(SkipTimestampCheck MidProcess AllowUnsignedMI HeadersOnly
                              InstancesOnly);
     check_ignore_prefixes($self->{IgnorePrefixes});
+    croak "AcceptLocalPass must be an arrayref of domains"
+        if defined $self->{AcceptLocalPass} && ref $self->{AcceptLocalPass} ne 'ARRAY';
     croak "RcptTo must be an arrayref of addresses"
         if defined $self->{RcptTo} && ref $self->{RcptTo} ne 'ARRAY';
     croak "AcceptedAt must be a time in seconds since the epoch"
@@ -304,22 +309,24 @@ sub finish_body {
     # order). Only the bound a message gives a range is left for the chain
     # walk.
     #
-    # -09 sections 13 and 14.2 (contract E2): a null body Recipe means the
-    # checks cannot all be completed, a PERMERROR naming the instance that
-    # holds it -- made right after that instance's own Recipe checks. Not
-    # for an instance no signature covers yet when this is a signer's own
-    # view of the chain (AllowUnsignedMI, MidProcess): that one is the
-    # signer's to sign or not.
-    my ($top_signed) = sort { $b <=> $a } grep { defined }
-                       map { $_->{sig}->version } values %dk2_map;
-    my $own_unsigned = ($self->{AllowUnsignedMI} || $self->{MidProcess}) ? 1 : 0;
     for my $v (sort { $a <=> $b } keys %mi_map) {
         my ($obj, $error) = $self->{_chain}->instance($v);
         return $self->_outcome($error) unless $obj;
-        next unless $obj->unrecoverable;
-        next if $own_unsigned && (!defined $top_signed || $v > $top_signed);
-        return $self->_error(permerror => "Message-Instance m=$v has a null recipe");
     }
+    # -11 sections 13.1, 14.1 and 14.2: a Null Recipe under a signature
+    # makes a message that otherwise verifies Correctly Transported, not
+    # Fully Verified. That is localpass when local policy accepts every
+    # domain that set one, and a PERMERROR naming the lowest instance it
+    # does not accept otherwise. An instance no signature covers yet is the
+    # signer's own (AllowUnsignedMI, MidProcess) and is not counted.
+    my @nulls = $self->{_chain}->null_recipe_signers;
+    my ($refused) = $self->{AcceptAnyLocalPass} ? ()
+        : $self->{_chain}->unaccepted_null_recipes($self->{AcceptLocalPass});
+    $self->{_null_m} = @nulls ? $nulls[0]{m} : undef;
+    $self->{_null_refused} = $refused;
+    my @verified = @nulls
+        ? ('localpass', "Message-Instance m=$nulls[0]{m} has a null recipe") : ('pass');
+    my $null_error = $refused && "Message-Instance m=$refused->{m} has a null recipe";
 
     # Section 14.7: walk the chain, top down, so the highest instance that
     # fails is the one reported. Under eval: a string died with anywhere in
@@ -334,8 +341,9 @@ sub finish_body {
 
     if ($self->{InstancesOnly}) {
         my $top = (sort { $b <=> $a } keys %mi_map)[0];
+        return $self->_error(permerror => $null_error) if $top && $null_error;
         @{$self}{qw(result details)} = $top
-            ? ('pass', "Message-Instance m=1..$top intact")
+            ? ($verified[0], $verified[1] // "Message-Instance m=1..$top intact")
             : ('none', 'no Message-Instance headers found');
         return;
     }
@@ -408,8 +416,9 @@ sub finish_body {
     # Authentic for the signature that answers for it.
     return unless $self->_verify_from;
 
-    $self->{result} = 'pass';
-    $self->{details} = "i=1..$max_i verified";
+    return $self->_error(permerror => $null_error) if $null_error;
+    $self->{result} = $verified[0];
+    $self->{details} = $verified[1] // "i=1..$max_i verified";
 }
 
 # From must be Authentic (-09 sections 11 and 14.8): the From in effect
@@ -1106,6 +1115,16 @@ sub details {
 # -09 section 13 (contract D9): a pass for which every instance's hashes
 # were checked -- not one below a null body Recipe, whose instances' body
 # hashes cannot be, nor a HeadersOnly or InstancesOnly verification.
+# null_recipe_instance(): after CLOSE, the m= of the lowest Message-Instance
+# with a Null Recipe that a signature covers, or undef. Set whatever the
+# result: a localpass has one, and so may a fail.
+sub null_recipe_instance { return $_[0]->{_null_m} }
+
+# null_recipe_refused(): after CLOSE, { m, domain } for the lowest Null
+# Recipe under a signature that AcceptLocalPass does not accept, or undef.
+# Set whatever the result.
+sub null_recipe_refused { return $_[0]->{_null_refused} }
+
 sub fully_verified {
     my ($self) = @_;
     return ($self->{result} // '') eq 'pass'
@@ -1133,7 +1152,7 @@ sub _provisionally_verified {
     my ($self) = @_;
     # An InstancesOnly pass has checked no signature (review of 0.28).
     return 0 if $self->{InstancesOnly};
-    return 1 if ($self->{result} // '') eq 'pass';
+    return 1 if ($self->{result} // '') =~ /\A(?:pass|localpass)\z/;
     return 0 if $self->{_stopped} && !$self->{result};
     my %dk2 = %{ $self->{_dk2_headers} || {} };
     my %mi  = %{ $self->{_mi_headers}  || {} };
@@ -1200,7 +1219,7 @@ Mail::DKIM2::Verifier - Verify the DKIM2-Signature chain on a message
     use Mail::DKIM2::Verifier;
 
     my $verifier = Mail::DKIM2::Verifier->new->load($message);
-    print $verifier->result, "\n";          # pass, fail, none, permerror, temperror
+    print $verifier->result, "\n";          # pass, localpass, fail, none, permerror, temperror
     print $verifier->result_detail, "\n";   # pass (i=1..3 verified)
 
     # Streaming, with CRLF line endings:
@@ -1316,6 +1335,20 @@ An arrayref of header-field-name prefixes an operator's own border adds
 and strips, excluded from the header hash. Anything but undef or an
 arrayref croaks. See L<Mail::DKIM2/Operator-local header fields>.
 
+=item AcceptLocalPass
+
+An arrayref of the domains whose Null Recipes this receiver accepts (draft
+-11 section 13.1). A message that verifies and has a Null Recipe under a
+signature is C<localpass> when every domain that set one is listed, and
+C<permerror> otherwise. The domain that set a Null Recipe is the C<d=> of
+the lowest C<i=> signature covering its instance; it must match exactly.
+New in 0.38.
+
+=item AcceptAnyLocalPass
+
+True to accept a Null Recipe from every domain: a tool that reports on a
+message, with no policy of its own. New in 0.38.
+
 =item AllowUnsignedMI
 
 Permit a Message-Instance with a higher C<m=> than any signature covers,
@@ -1388,19 +1421,31 @@ Feed the message; see L<Mail::DKIM2::HeaderParser>.
 
 =head2 result()
 
-One of the -09 section 14.1 states, in lower case:
+One of the six -11 section 14.1 states, in lower case:
 
 =over 4
 
 =item C<pass>
 
-Every signature verified, the chain is complete and consistent, the
-Message-Instance chain undoes cleanly, and every From is Authentic.
+A Fully Verified DKIM2 Message: every signature verified, the chain is
+complete and consistent, the Message-Instance chain undoes cleanly, and
+every From is Authentic.
+
+=item C<localpass>
+
+A Correctly Transported DKIM2 Message that is not Fully Verified: all of
+the above holds, but an instance a signature covers has a Null Recipe, so
+the body before that change cannot be rebuilt and the body hashes below it
+were not checked, and local policy accepts that: C<AcceptLocalPass> lists
+every domain that set one (section 13.1). With a domain that is not listed
+the result is C<permerror>, C<"PERMERROR: Message-Instance m=E<lt>xE<gt> has
+a null recipe"> (section 14.2), as it was from 0.29 to 0.37 for every Null
+Recipe. New in 0.38. Code that tests for C<pass> treats it as not a pass.
 
 =item C<fail>
 
-Verification was completed and the message is not a Fully Verified DKIM2
-Message (-09 section 14.1): a signature did not verify, a Message-Instance
+Verification was completed and the message is not a Correctly Transported
+DKIM2 Message (-11 section 14.1): a signature did not verify, a Message-Instance
 does not match the content it describes, the Chain of Custody is broken, a
 timestamp is too old or too far ahead, or a From is not Authentic.
 
@@ -1436,7 +1481,8 @@ string, state included, e.g. C<"PERMERROR: DKIM2-Signature i=2 d= does not
 match the rt= of i=1"> or C<"FAIL: Message-Instance m=1 body hash sha256
 mismatch"> (sections 14.2 to 14.8). A check -08 has no string for keeps
 its own words, with the C<PERMERROR: > prefix. For C<pass> it is
-C<"i=1..N verified">, and for C<none> C<"no DKIM2-Signature headers
+C<"i=1..N verified">, for C<localpass> C<"Message-Instance m=E<lt>xE<gt> has
+a null recipe">, and for C<none> C<"no DKIM2-Signature headers
 found">. Use this when embedding the reason in something that already
 states the result, such as an Authentication-Results comment.
 
@@ -1449,11 +1495,22 @@ New in 0.23 (0.22 appended the resolver's error to the key-fetch reason).
 
 =head2 fully_verified()
 
-Deprecated (0.29). After C<CLOSE>: true when the result is C<pass>, except
-for a C<HeadersOnly> or C<InstancesOnly> verification. New in 0.28, when a
-pass could sit over a null body Recipe; since 0.29 a null body Recipe is a
-C<permerror> ("Message-Instance m=E<lt>xE<gt> has a null recipe", draft -09
-sections 13 and 14.2), so a pass is always Fully Verified.
+After C<CLOSE>: true when the message is a Fully Verified DKIM2 Message
+(draft -11 section 13): the result is C<pass>, and the verification was not
+C<HeadersOnly> or C<InstancesOnly>. A C<localpass> is not. New in 0.28.
+
+=head2 null_recipe_instance()
+
+After C<CLOSE>: the C<m=> of the lowest Message-Instance with a Null Recipe
+that a DKIM2-Signature covers, or undef when there is none. A C<localpass>
+always has one. New in 0.38.
+
+=head2 null_recipe_refused()
+
+After C<CLOSE>: C<< { m => $m, domain => $d } >> for the lowest
+Message-Instance with a Null Recipe set by a domain C<AcceptLocalPass> does
+not list, or undef. C<$d> is the domain to list to accept it
+(L<Mail::DKIM2::Chain/null_recipe_signers()>). New in 0.38.
 
 =head2 provisionally_verified()
 
@@ -1465,8 +1522,8 @@ whatever else went wrong, timestamps included. The SMTP envelope is matched
 against C<mf=> and C<rt=> when the Verifier was given one (C<MailFrom>,
 C<RcptTo>; since 0.31), and is otherwise left to the caller. A receiver may
 accept such a message and decide later; a DSN may only be sent for one
-(section 16.2, L<Mail::DKIM2::DSN>). A C<pass> is always Provisionally
-Verified; a top signature with C<nd=> never is. Leaves C<result>,
+(section 16.2, L<Mail::DKIM2::DSN>). A C<pass> or C<localpass> is always
+Provisionally Verified; a top signature with C<nd=> never is. Leaves C<result>,
 C<details> and C<diagnostic> as they were. New in 0.23; the -08 checks in
 0.28.
 

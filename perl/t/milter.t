@@ -168,6 +168,37 @@ diag("=== DKIM2Verify milter tests ===");
         is($calls - $without, 1, 'no snapshot_directory: the snapshot-key verify is skipped');
     }
 
+    # A Null Recipe set by a domain in accept_localpass: localpass, with a
+    # snapshot as for a pass. Set by any other domain: permerror, no snapshot.
+    {
+        my $post = $signed_msg . "list footer\r\n";
+        my $mi2 = Mail::DKIM2::MessageInstance->calculate(
+            Email::MIME->new($post), Email::MIME->new($signed_msg));
+        $mi2->set_null_body_recipe;
+        $post = "Message-Instance: " . $mi2->as_string . "\r\n" . $post;
+        my $list = Mail::DKIM2::Signer->new(
+            Domain => 'test2.dkim2.com', Selector => 'sel1',
+            Key      => DKIM2TestKeys::private_key('test2.dkim2.com', 'sel1'),
+            MailFrom => 'recipient@test2.dkim2.com',
+            RcptTo   => ['user@test3.dkim2.com']);
+        $list->PRINT($post);
+        $list->CLOSE();
+        is($list->result, 'signed', 'fixture: the list signs over its null') or diag $list->details;
+        $post = $list->as_string() . "\r\n" . $post;
+
+        my $dir = tempdir(CLEANUP => 1);
+        my $h = run_verify($post, _bare => 1, snapshot_directory => $dir,
+            accept_localpass => ['test2.dkim2.com']);
+        is($h->{_auth_headers}[0]{value}, 'localpass', 'accept_localpass: localpass');
+        ok(scalar($files_in->($dir)), 'accept_localpass: snapshot stored');
+
+        my $dir0 = tempdir(CLEANUP => 1);
+        $h = run_verify($post, _bare => 1, snapshot_directory => $dir0,
+            accept_localpass => ['test1.dkim2.com']);
+        is($h->{_auth_headers}[0]{value}, 'permerror', 'another domain listed: permerror');
+        is(scalar($files_in->($dir0)), 0, 'another domain listed: no snapshot');
+    }
+
     my $snap0 = tempdir(CLEANUP => 1);
     run_verify($signed_msg, _bare => 1, snapshot_directory => $snap0, add_message_instance => 0);
     my @none = $files_in->($snap0);

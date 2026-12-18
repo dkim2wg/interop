@@ -46,6 +46,9 @@ sub default_config {
         # Deprecated (0.29): this hop's own null body Recipe is always
         # signed; accepted, warned about, ignored
         'allow_null_body_recipe' => undef,
+        # The signing domains whose Null Recipes are signed over (-11 section
+        # 13.1): an upstream chain with one is localpass.
+        'accept_localpass'     => [],
         # Testing only: verify the upstream chain with keys from this dns.json
         # instead of DNS, and without the t=/expiry check
         'dns_overrides'        => undef,
@@ -305,14 +308,15 @@ sub addheader_callback {
         # cleanly (an upstream that emitted a non-reversible Recipe would give
         # a signature that fails at every recipient); a top signature with nd=
         # may be extended only by the domain it names.  An UNSIGNED instance
-        # with a null body Recipe -- this hop's own -- is signed (0.29, -09
-        # contract E2); a null that arrived signed fails the upstream
-        # verification and is refused.  A message with no upstream chain is
+        # with a null body Recipe -- this hop's own -- is signed; a null that
+        # arrived signed is a localpass, and signed over, only when
+        # accept_localpass lists the domain that set it.  A message with no upstream chain is
         # signed as before.
         $self->_deprecated_allow_null($config);
         my $gate = Mail::DKIM2::Gate->check($message_data,
             SigningDomain       => $sign_domain,
             SkipTimestampCheck  => $config->{'skip_timestamp_check'} ? 1 : 0,
+            AcceptLocalPass     => $config->{'accept_localpass'},
             IgnorePrefixes      => $config->{'ignore_header_prefixes'},
             $self->_gate_key_source($config));
         $self->check_timeout();
@@ -712,8 +716,9 @@ DKIM2-Signatures must verify (a Message-Instance above the top signature, the
 one being signed, is allowed), the Message-Instance chain must match the
 content and undo cleanly, a top signature with C<nd=> must name the signing
 domain.  An I<unsigned> Message-Instance with a null body Recipe (a null
-this hop introduces, typically a list manager's) is signed: the message will
-be a PERMERROR downstream (draft -09 sections 13 and 14.2), but this hop's
+this hop introduces, typically a list manager's) is signed: a verifier
+that accepts this domain's Null Recipes reports the message as C<localpass>
+(draft -11 section 13.1), any other as a PERMERROR, and this hop's
 header changes are signed.  A signature with C<m=k> covers instances 1 to
 I<k>, so this applies to the top instance and equally to one under the
 handler's own new instance.  A null that arrived signed fails the upstream
@@ -803,6 +808,7 @@ directly does not have this problem; it is specific to the bolt-on-milter model.
         "snapshot_directory"   : null,             | Snapshot dir (shared with DKIM2Verify)
         "max_recipe_literals"  : 1000,             | Body Recipe literal-line cap
         "ignore_header_prefixes" : [],             | Own fields hashed by neither end
+        "accept_localpass"     : [],               | d= whose Null Recipes are signed over
         "dns_overrides"        : null,             | Path to dns.json for testing
         "skip_timestamp_check" : 0                 | Testing: ignore upstream t=/expiry
     }
@@ -819,6 +825,15 @@ C<mail.example.org> listing C<example.org>, a post from C<a@example.org> is
 signed as C<d=mail.example.org>. A parent not listed is refused, and the
 handler makes no DNS lookup for it; list only parents that do not publish
 C<v=DKIM1; f=strict>, which verifiers enforce.
+
+C<accept_localpass> (new in 0.38): the signing domains (C<d=>) whose Null
+Recipes this host accepts (draft -11 section 13.1); give the DKIM2Verify
+handler the same list. An upstream chain that verifies and has a Null
+Recipe is C<localpass>, and signed over, when every Null Recipe on it was
+set by a domain in this list, matched exactly; otherwise it is a
+C<permerror>, the message is not signed, and it is rejected
+with 550 5.7.1 if it carries a DKIM2-Signature. List only domains you trust
+to rewrite a body unseen, and only by arrangement with the next hop.
 
 C<allow_null_body_recipe> is deprecated (0.29) and does nothing but log an
 error once: this hop's own null body Recipe is always signed.  C<dns_overrides> and C<skip_timestamp_check>

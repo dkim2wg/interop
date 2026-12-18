@@ -214,6 +214,11 @@ isnt($rc4, 0, 'missing --selector is an error');
         binmode $fh; my $o = do { local $/; <$fh> }; close $fh;
         isnt($? >> 8, 0, 'gate: a null top the list already signed is refused');
         like($e->slurp, qr/has a null recipe/, 'gate: ... saying why');
+        splice @cmd, -1, 0, '--accept-localpass', 'test2.dkim2.com';
+        open $fh, '-|', "@{[map { quotemeta } @cmd]} 2>$e" or die $!;
+        binmode $fh; $o = do { local $/; <$fh> }; close $fh;
+        is($? >> 8, 0, 'gate: ... and signed over with --accept-localpass') or diag $e->slurp;
+        like($o, qr/\ADKIM2-Signature: i=3;/, 'gate: ... as i=3');
     }
 
     # nd= bridge: a top signature carrying nd= may be extended only by the
