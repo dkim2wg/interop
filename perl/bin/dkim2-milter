@@ -24,7 +24,7 @@ use Mail::DKIM2::Common qw(
 use Mail::DKIM2::Address qw(from_refusal_note);
 use Mail::DKIM2::Canon qw(should_skip);
 use Mail::DKIM2::Fold qw(fold_header);
-use Mail::DKIM2::Key qw(parse_dkim_pubkey load_private_key);
+use Mail::DKIM2::Key qw(parse_dkim_pubkey load_private_key signature_algorithm_for_key);
 use constant DKIM2_SOFTWARE => 'dkim2-milter';
 
 # X-DKIM2-Info value per draft-gondwana-dkim2-debug-header-01: a tag-list in
@@ -237,9 +237,7 @@ sub _keydir_lookup {
                 (my $selector = $file) =~ s/\.key$//;
                 my $key = eval { load_private_key("$dir/$file") };
                 if ($key) {
-                    # Detect algorithm from key type
-                    my $alg = ref($key) =~ /Ed25519/
-                        ? 'ed25519-sha256' : 'rsa-sha256';
+                    my $alg = signature_algorithm_for_key($key) // 'rsa-sha256';
                     my $config = {
                         domain    => $try,
                         selector  => $selector,
@@ -1237,7 +1235,7 @@ Signs only when the envelope sender matches the configured domain.
 subdirectories named by domain, each containing key files named
 C<selector.key>.  The milter looks up the sender domain (with parent
 domain fallback) and uses the first key found.  The algorithm is
-auto-detected from the key type (RSA or Ed25519).
+auto-detected from the key type (RSA, Ed25519 or P-384).
 
 =back
 
@@ -1320,6 +1318,10 @@ The signing algorithm is auto-detected from each key file:
 =item *
 
 Ed25519 keys (32-byte raw or PEM-wrapped) use the C<ed25519> algorithm.
+
+=item *
+
+P-384 keys use C<nistp384-sha384>.
 
 =item *
 

@@ -43,7 +43,7 @@ sub init {
     my $alg = signature_algorithm($self->{Algorithm})
         or croak "unsupported Algorithm $self->{Algorithm}";
     croak "Algorithm $self->{Algorithm} needs a $alg->{key_class} key"
-        unless Scalar::Util::blessed($self->{Key}) && $self->{Key}->isa($alg->{key_class});
+        unless Mail::DKIM2::Key::key_fits_algorithm($self->{Algorithm}, $self->{Key});
     $self->{_alg} = $alg;
     $self->{_chain} = Mail::DKIM2::Chain->new;
 }
@@ -404,8 +404,8 @@ The selector of the key, published at C<< <Selector>._domainkey.<Domain> >>.
 
 =item Key or KeyFile
 
-The private key as a L<Crypt::PK::RSA> or L<Crypt::PK::Ed25519> object, or
-the path of a PEM file holding one (loaded with
+The private key as a L<Crypt::PK::RSA>, L<Crypt::PK::Ed25519> or (on P-384)
+L<Crypt::PK::ECC> object, or the path of a PEM file holding one (loaded with
 L<Mail::DKIM2::Key/load_private_key>).
 
 =back
@@ -416,7 +416,8 @@ Optional:
 
 =item Algorithm
 
-C<rsa-sha256> or C<ed25519-sha256>. Defaults to the one the key signs with
+C<rsa-sha256>, C<ed25519-sha256> or C<nistp384-sha384> (new in 0.38).
+Defaults to the one the key signs with
 (since 0.31; before, to C<rsa-sha256> whatever the key). Any other name, or
 one that is not the key's, croaks.
 

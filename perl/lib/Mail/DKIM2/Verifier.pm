@@ -773,7 +773,7 @@ sub _check_sig_item {
     # The key must be of the signature's algorithm. A PubkeyCallback
     # hands back any key object, so check what it is.
     return ('permerror', "PERMERROR: DKIM2-Signature i=$i public key $sel algorithm mismatch")
-        unless $pubkey->isa(_key_class($alg));
+        unless Mail::DKIM2::Key::key_fits_algorithm($alg, $pubkey);
 
     # -09 sections 3.2 and 14.6: an RSA key under 1024 bits is too short
     # (contract E5). A PubkeyCallback's key has not been through
@@ -922,7 +922,7 @@ sub fetch_public_key {
     # §10.9: the key's type must be the signature's algorithm's.
     my $alg = $signature->algorithm($idx) // '';
     croak "PERMERROR: algorithm mismatch\n"
-        if _key_class($alg) && !$key->isa(_key_class($alg));
+        if _key_class($alg) && !Mail::DKIM2::Key::key_fits_algorithm($alg, $key);
     return $key;
 }
 
@@ -1301,8 +1301,8 @@ fetch does; see C<fetch_domain_policy>.
 
 A code reference that replaces the DNS lookup. Called as
 C<< ($signature, $index, $verifier) >> for each item of each signature's
-C<s=> tag; returns a L<Crypt::PK::RSA> or L<Crypt::PK::Ed25519> object,
-undef for "no such key", or dies with a string to report a transient
+C<s=> tag; returns a L<Crypt::PK::RSA>, L<Crypt::PK::Ed25519> or L<Crypt::PK::ECC>
+object, undef for "no such key", or dies with a string to report a transient
 failure. It can fall back to C<< $verifier->fetch_public_key($signature,
 $index) >> for keys it does not know.
 
