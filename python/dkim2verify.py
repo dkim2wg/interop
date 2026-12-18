@@ -388,6 +388,12 @@ def _from_authentic_errors(content_headers: list[bytes],
     error returned.  `policy(dom)` gives the Domain Policy Record state for
     an upward match (_policy_state); None means no lookup may be made (the
     message already has an error), so such a pair is not judged.
+
+    Then -11 §11.2: an instance above m=1 with a Body Recipe other than the
+    Null Recipe must change From as well.  One that keeps its From is
+    "Message-Instance m=<k> From header field is unchanged", unless that
+    From is already Authentic for the hop that added it: the lowest i=
+    whose m= reaches the instance.
     """
     sigs = []
     for h in sig_by_seq:
@@ -400,6 +406,7 @@ def _from_authentic_errors(content_headers: list[bytes],
     # instance's header Recipe replaced From.
     states: dict[int, list[bytes]] = {}
     changes_from: set[int] = set()
+    keeps_from: set[int] = set()    # a body Recipe, not null, and no "from"
     headers = list(content_headers)
     for version in sorted(mi_by_version, reverse=True):
         states[version] = headers
@@ -409,11 +416,14 @@ def _from_authentic_errors(content_headers: list[bytes],
             recipes = decode_recipes(mi_by_version[version])
         except (ValueError, TypeError):
             break
+        if isinstance(recipes, dict) and recipes.get("b") is not None:
+            keeps_from.add(version)
         h = recipes.get("h") if isinstance(recipes, dict) else None
         if not isinstance(h, dict) or not h:
             continue
         if any(isinstance(k, str) and k.lower() == "from" for k in h):
             changes_from.add(version)
+            keeps_from.discard(version)
         try:
             headers = reconstruct_headers(headers, h)
         except ValueError:
@@ -431,6 +441,17 @@ def _from_authentic_errors(content_headers: list[bytes],
         err = _from_pair_error(i_val, _from_fields(states[m_val]), d, policy)
         if err:
             return [err]
+
+    prev_m = 0
+    for i_val, m_val, d in sigs:
+        for k in sorted(k for k in keeps_from if prev_m < k <= m_val and k in states):
+            err = _from_pair_error(i_val, _from_fields(states[k]), d, policy)
+            if err and err.startswith("TEMPERROR:"):
+                return [err]
+            if err:
+                return [f"PERMERROR: Message-Instance m={k} From header field "
+                        f"is unchanged"]
+        prev_m = max(prev_m, m_val)
     return []
 
 
@@ -1212,7 +1233,8 @@ _C9_SECTIONS = (
                    r"| mf= and d= do not match$| (?:MAIL FROM|RCPT TO) .* did not match$")),
     (8, re.compile(r" matching From is not authentic$| From \S+ forbids subdomain "
                    r"signing$| From has more than one address$| From uses a domain "
-                   r"literal$| policy for \S+ unavailable$| multiple records for \S+ policy$")),
+                   r"literal$| policy for \S+ unavailable$| multiple records for \S+ policy$"
+                   r"| From header field is unchanged$")),
     (5, re.compile(r"^TEMPERROR: | public key | selector \S+ (?:incorrect signature"
                    r"|algorithm unknown)$| no group of signatures passed$")),
 )

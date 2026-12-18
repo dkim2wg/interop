@@ -195,7 +195,7 @@ def build_from_rewritten_other():
 
 def build_valid_chain():
     h, b = bnv.load_base()
-    return _with_unsigned_top(h, b, bnv._subject_prefixed(h, b"list"),
+    return _with_unsigned_top(h, b, _with_from(bnv._subject_prefixed(h, b"list"), OUR_FROM),
                               b + b"footer\r\n", ds.build_recipes)
 
 
@@ -235,9 +235,10 @@ def build_null_top_signed():
 
 
 def _ordinary_hop(h2, b2):
-    """The state an ordinary hop makes from (h2, b2): a second Subject tag
-    and a footer, with real Recipes back to (h2, b2)."""
-    return bnv._subject_prefixed(h2, b"fwd"), b2 + b"footer\r\n"
+    """The state an ordinary hop makes from (h2, b2): a second Subject tag,
+    a footer and, as a body change needs (-11 section 11.2), its own From,
+    with real Recipes back to (h2, b2)."""
+    return _with_from(bnv._subject_prefixed(h2, b"fwd"), OUR_FROM), b2 + b"footer\r\n"
 
 
 def build_null_below_unsigned_top():

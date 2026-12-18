@@ -32,7 +32,7 @@ def _bad_recipe(recipe_json: bytes) -> bytes:
     """A list hop over an unsigned m=2 carrying exactly these Recipe bytes
     (the signer gate would refuse it, so it is not run)."""
     msg = add_mi(_hop1(), recipe_json=recipe_json)
-    return _to_list(msg, skip_upstream_check=True)
+    return _to_list(msg, skip_upstream_check=True, skip_from_check=True)
 
 
 def _pass(msg, **kw):

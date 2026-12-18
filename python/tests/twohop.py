@@ -14,7 +14,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gate_env  # noqa: E402,F401  (signer gate: keys + old timestamps)
 from dkim2sign import (  # noqa: E402
-    b64, build_dkim2_signature, build_message_instance, load_private_key,
+    b64, build_dkim2_signature, build_message_instance, build_recipes,
+    load_private_key,
     parse_message, sign_message, _header_name,
 )
 from dkim2verify import verify_message  # noqa: E402
@@ -53,10 +54,20 @@ def two_hop(original: bytes, modify, recipe: dict | None = None,
     """Sign `original` twice, with `modify(content_headers, body)` -> (headers,
     body) applied between the hops.  m=2 carries `recipe` (a dict, encoded
     the way the signer does) or `recipe_json` (exact bytes, for payloads a
-    conforming producer would never write).  Returns the hop-2 message."""
+    conforming producer would never write).  Returns the hop-2 message.
+
+    A hop that changes the body changes From too (-11 §11.2): when `recipe`
+    has a body Recipe, hop 2 puts its own address in From and m=2 has the
+    Recipe for that."""
     headers, body = parse_message(hop1(original))
     sig_hdrs, mi_hdrs, content_hdrs = split_headers(headers)
     new_hdrs, new_body = modify(list(content_hdrs), body)
+    if recipe is not None and recipe.get("b") is not None:
+        munged = [b"From: relay@test2.dkim2.com" if _header_name(h) == b"from" else h
+                  for h in new_hdrs]
+        recipe = dict(recipe, h=dict(recipe.get("h") or {},
+                                     **build_recipes(new_hdrs, b"", munged, b"")["h"]))
+        new_hdrs = munged
 
     if recipe_json is not None:
         assert recipe is None

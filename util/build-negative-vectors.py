@@ -426,13 +426,28 @@ def build_malformed_json():
     return msg
 
 
+def _with_from(headers, address):
+    """`headers` with the From field replaced by one for `address`."""
+    return [b"From: " + address if h.lower().startswith(b"from:") else h
+            for h in headers]
+
+
 def _two_hop(prev_headers, prev_body, cur_headers, cur_body, recipe):
     """A genuine two-hop chain: m=1/i=1 (test1) over the PREVIOUS content,
     then m=2 carrying `recipe` (a dict, encoded here by hand so the vector
     does not depend on any signer's own Recipe builder, or the raw JSON
     text as a str) and i=2 (test2)
     over the CURRENT content. Everything is cryptographically valid; only
-    the Recipe's content is under test."""
+    the Recipe's content is under test.
+
+    A hop that changes the body changes From too (-11 section 11.2): when
+    `recipe` is a dict with a body Recipe, m=2 gets test2's address in From
+    and the Recipe for that."""
+    if isinstance(recipe, dict) and recipe.get("b") is not None:
+        munged = _with_from(cur_headers, b"relay@test2.dkim2.com")
+        from_recipe = ds.build_recipes(cur_headers, b"", munged, b"")["h"]
+        recipe = dict(recipe, h=dict(recipe.get("h") or {}, **from_recipe))
+        cur_headers = munged
     mi1 = ds.build_message_instance(prev_headers, prev_body, version=1, algs=["sha256"])
     priv1, alg1 = ds.load_private_key(key("sel1"))
     sig1 = ds.build_dkim2_signature(
@@ -641,9 +656,20 @@ def _null_body_chain(hops):
     Message-Instance and DKIM2-Signature fields (§12.8), so nothing else
     protects the header Recipe."""
     mis, sigs = [], []
+    # A hop that changes the body with a Recipe that is not null changes
+    # From too (-11 section 11.2), and later hops keep that From.
+    from_now = None
+    prev = top_headers = None
     for n, hop in enumerate(hops, 1):
         headers, body = hop[0], hop[1]
-        recipe = hop[2](*hops[n - 2][:2], headers, body) if n > 1 else None
+        if from_now:
+            headers = _with_from(headers, from_now)
+        recipe = hop[2](*prev, headers, body) if n > 1 else None
+        if recipe and recipe.get("b") is not None:
+            from_now = f"hop{n}@test{n}.dkim2.com".encode()
+            headers = _with_from(headers, from_now)
+            recipe = hop[2](*prev, headers, body)
+        prev, top_headers = (headers, body), headers
         mi = ds.build_message_instance(headers, body, version=n, algs=["sha256"],
                                        recipe=recipe)
         dom = f"test{n}.dkim2.com"
@@ -654,7 +680,7 @@ def _null_body_chain(hops):
             seq=n, mi_version=n, timestamp=TS + 100 * n)
         mis.append(mi)
         sigs.append(sig)
-    top_headers, top_body = hops[-1][0], hops[-1][1]
+    top_body = hops[-1][1]
     msg = b""
     for sig in reversed(sigs):
         msg += sig.encode() + b"\r\n"

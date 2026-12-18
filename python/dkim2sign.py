@@ -1204,6 +1204,40 @@ def _from_needs_check(existing_mi: list[str], existing_sig: list[str]) -> bool:
     return False
 
 
+def _body_change_keeping_from(existing_mi: list[str], existing_sig: list[str]):
+    """-11 §11.2: the lowest Message-Instance above m=1 that no signature
+    covers yet, has a Body Recipe other than the Null Recipe and no "from"
+    key in its header Recipe, as (m, whether a later instance changes
+    From); None when there is none.  Such an instance may be signed only
+    if the From it keeps is Authentic for d=; below a later From change
+    that From is not at hand, so the signer refuses."""
+    import dkim2undo        # (it imports this module)
+    covered = max((_get_mi_from_sig(s) or 0
+                   for s in existing_sig if _sig_has_valid_i(s)), default=0)
+    kept = None
+    for mi in sorted(existing_mi, key=_get_version_from_mi):
+        m = _get_version_from_mi(mi)
+        if m <= covered or m < 2:
+            continue
+        recipe = _extract_mi_recipe(mi)
+        if not isinstance(recipe, dict):
+            continue
+        # A Recipe that is not well formed says nothing here.
+        try:
+            dkim2undo.validate_recipes(recipe)
+        except ValueError:
+            continue
+        h = recipe.get("h")
+        changes_from = isinstance(h, dict) and any(
+            isinstance(key, str) and key.lower() == "from" for key in h)
+        if kept is None:
+            if recipe.get("b") is not None and not changes_from:
+                kept = (m, False)
+        elif changes_from:
+            return (kept[0], True)
+    return kept
+
+
 def _from_refusal(from_fields: list[bytes], domain: str,
                   parent_from) -> str | None:
     """-09 §12.4, contract E3.4: None if the From is Authentic for d=domain,
@@ -1385,6 +1419,15 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
         refusal = _from_refusal(from_fields, domain, parent_from)
         if refusal:
             raise SigningRefused(refusal)
+
+    if not skip_from_check:
+        kept = _body_change_keeping_from(existing_mi, existing_sig)
+        if kept is not None:
+            k, from_changed_later = kept
+            from_fields = [h for h in headers if _header_name(h) == b"from"]
+            if from_changed_later or _from_refusal(from_fields, domain, parent_from):
+                raise SigningRefused(
+                    f"Message-Instance m={k} From header field is unchanged")
 
     # Determine version numbers
     top_mi = None
