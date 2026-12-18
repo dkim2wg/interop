@@ -46,13 +46,15 @@ A DKIM2-Signature with `m=k` covers Message-Instances 1..k. Every signer signs
 over this hop's own null body Recipe, on any instance above the highest `m=` of the
 valid upstream signatures, whether it is the top instance (`null-top`,
 `mi-only-null`) or another unsigned instance was added over it
-(`null-below-unsigned-top`): receivers report the message as `localpass`
-(-11 §13.1), and the hop's header changes are signed. A null that arrived already signed
+(`null-below-unsigned-top`). The hop's header changes are signed. A receiver
+that lists the signing domain in `--accept-localpass` reports the message as
+`localpass` (-11 §13.1, §14.2). Every other receiver reports a PERMERROR. A null that arrived already signed
 (`null-top-signed`: a list post the list host signed, forwarded unchanged;
 `null-below-signed`: the same with an ordinary unsigned instance on top)
-makes the upstream chain `localpass`. A signer refuses it unless
+makes the upstream chain a PERMERROR, and the signer refuses it. When
 `--accept-localpass DOMAIN` names the `d=` of the signature that first
-covered the null. (Under -09 a null was a PERMERROR at every verifier and a
+covered the null, the upstream chain is `localpass` and the signer signs
+over it. (Under -09 a null was a PERMERROR at every verifier and a
 signed one was always refused. Under -08 an unsigned null needed
 `--allow-null-body-recipe`, and a signed one was extended.) Only a signature with a valid `i=` counts as covering the top: the
 `fake-cover-*` fixtures put a DKIM2-Signature naming `m=2` with no `i=`,
@@ -116,7 +118,9 @@ and d=". Draft -11 added, as a separate set that each implementation's
 own tests run (`vectors/spec-11.json`, files under `vectors/spec-11/`): a
 `nistp384-sha384` signature that verifies and one made over other octets, a
 signed null body Recipe as `localpass` (`Message-Instance m=2 has a null
-recipe`, without the `PERMERROR:` prefix), and a body change that keeps
+recipe`, without the `PERMERROR:` prefix) when the case's accept list names
+the domain that signed it, the same message as `PERMERROR: Message-Instance
+m=2 has a null recipe` when the list names other domains, and a body change that keeps
 another domain's From (`From header field is unchanged`, §11.2) beside
 three that pass: From changed in the same instance, a From already in the
 hop's own domain, and a change to the Subject alone. Positive controls: the same algorithm signed twice under
@@ -142,10 +146,12 @@ signature's keys and signature together); a malformed
 Recipe before an expired signature, but a Recipe that only fails against the
 message (a copy past the end) after it. The runner feeds them
 all through every verifier's real CLI entry point and asserts each negative
-vector is REJECTED with the exact -09 error string as the verifier's
+vector is REJECTED with the exact -11 error string as the verifier's
 PRIMARY error (its first `STATE: text` line, compared exactly) and the
-matching state, and each positive control is ACCEPTED (132 vectors, 660
-cells):
+matching state, and each positive control is ACCEPTED. It gives the
+verifiers no `--accept-localpass` list, so the four signed null body Recipe
+vectors are negatives with the `has a null recipe` PERMERROR (149
+vectors, 745 cells):
 
     ./util/negative-vectors.sh
 
