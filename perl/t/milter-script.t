@@ -282,12 +282,14 @@ sub originator_signed {
 }
 
 # What a list manager (Mailman, Sympa) does before handing the message to the
-# outbound MTA: tag the subject, add List-* fields, append a footer, and record
-# the change as Message-Instance m=2 with a Recipe back to m=1. The m=2 is
+# outbound MTA: put its own address in From (a changed body needs a changed
+# From, -11 section 11.2), tag the subject, add List-* fields, append a footer,
+# and record the change as Message-Instance m=2 with a Recipe back to m=1. The m=2 is
 # UNSIGNED at this point -- signing it is the milter's job.
 sub list_modified {
     my ($signed) = @_;
     my $mod = $signed;
+    $mod =~ s/^From: [^\r\n]*/From: Author via list <list\@test2.dkim2.com>/m;
     $mod =~ s/^Subject: /Subject: [list] /m;
     $mod =~ s/^(Content-Type: text\/plain$EOL)/List-Id: <list.test2.dkim2.com>$EOL$1/m;
     $mod .= "--$EOL" . "list footer$EOL";
@@ -834,13 +836,14 @@ sub verify_unsigned_top {
 }
 sub mi_numbers { my ($raw) = @_; sort { $a <=> $b } $raw =~ /^Message-Instance:.*?\bm=(\d+)/msig }
 
-# What stock Mailman's decorator does to a multipart/mixed: the footer as an
-# extra text/plain part before the close delimiter, plus list headers.
+# What stock Mailman does to a multipart/mixed: its own address in From
+# (munge_from), the footer as an extra text/plain part before the close
+# delimiter, plus list headers.
 sub stock_decorate {
     my ($raw) = @_;
     my ($b) = $raw =~ /boundary="([^"]+)"/ or die 'no boundary';
     $raw =~ s/^Subject: /Subject: [list] /m;
-    $raw =~ s/^(From: )/List-Id: <list.test2.dkim2.com>$EOL$1/m;
+    $raw =~ s/^From: [^\r\n]*/List-Id: <list.test2.dkim2.com>${EOL}From: Author via list <list\@test2.dkim2.com>/m;
     my $footer = "--$b$EOL"
         . "Content-Type: text/plain; charset=\"us-ascii\"$EOL" . "MIME-Version: 1.0$EOL"
         . "Content-Transfer-Encoding: 7bit$EOL" . "Content-Disposition: inline$EOL$EOL"
@@ -879,7 +882,7 @@ sub stock_decorate {
         from => 'list-bounces@test2.dkim2.com', rcpt => ['subscriber@example.org'], message => $decorated);
     my $out = apply_mods($decorated, $omods);
     unlike($out, qr/^X-DKIM2-Snapshot:/mi, 'wrap: the token is stripped from the signed copy');
-    is_deeply([mi_numbers($out)], [1, 2, 3], 'wrap: list changes are m=3')
+    is_deeply([mi_numbers($out)], [1, 2], 'wrap: the wrap and the list changes leave as one m=2 (-11 section 11.2)')
         or diag(join "\n", (split /\n/, milter_log())[-8 .. -1]);
     my $rv = verify($out);
     is($rv->result, 'pass', 'wrap: full chain verifies at a receiver') or diag($rv->result_detail);
@@ -1022,6 +1025,7 @@ like(`$^X -I$LIB $SCRIPT --mode inbound --wrap-single-part 2>&1`,
     my $arrived = apply_mods($signed, $imods);
     like($arrived, qr/^X-DKIM2-Snapshot:/mi, 'strip: arrival snapshot token added');
     (my $mod = $arrived) =~ s/^Subject: /Subject: [strip] /m;
+    $mod =~ s/^From: [^\r\n]*/From: Author via list <list\@test2.dkim2.com>/m;
     my $mi = Mail::DKIM2::MessageInstance->calculate(Email::MIME->new($mod), Email::MIME->new($arrived));
     my $broken = "Message-Instance: " . $mi->as_string . $EOL . $mod . "changed after m=2$EOL";
     my ($verdict, $mods) = run_milter(

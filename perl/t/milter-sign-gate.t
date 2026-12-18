@@ -84,6 +84,8 @@ sub list_post {
     my $mod = $signed;
     $mod =~ s/^Subject: /Subject: [list] /m;
     $mod =~ s/^To: .*$/To: tampered\@example.net/m if $o{forge};
+    # -11 section 11.2: with a real body Recipe the list changes From too.
+    $mod =~ s/^From: .*$/From: Author via list <list\@test2.dkim2.com>\015/m unless $o{null};
     $mod .= "--$EOL" . "footer$EOL";
     my $mi2 = Mail::DKIM2::MessageInstance->calculate(
         Email::MIME->new($mod), Email::MIME->new($signed));
@@ -360,9 +362,9 @@ expect_sign('mi-only-null', list_post(null => 1, unsigned => 1),
 
 # --- the handler's own instance over an unsigned null ------------------------------
 # The list's unsigned null m=2 is snapshotted; the message then changes again on
-# this host (a List-Help field), so the handler computes its own ordinary m=3
-# over the null and signs that.  The null is no longer the top, but nothing
-# upstream covers it (i=1 has m=1): it is this hop's own, and signed.
+# this host (a List-Help field). The top signature covers only m=1, so the
+# null is this hop's own: the handler replaces it with one m=2 for both
+# changes, whose body Recipe is null.
 {
     my $post = list_post(null => 1);
     my $dir  = tempdir(CLEANUP => 1);
@@ -376,9 +378,11 @@ expect_sign('mi-only-null', list_post(null => 1, unsigned => 1),
     my (undef, $mock2) = expect_sign('own instance over unsigned null',
         $msg, 'test2.dkim2.com', 2, snapshot_directory => $dir, _want => $NULL2);
     my @mi = fields($mock2, 'Message-Instance');
-    like($mi[0]{value} // '', qr/^m=3;/, 'own instance over unsigned null: the handler added m=3');
+    like($mi[0]{value} // '', qr/^m=2;/, 'own instance over unsigned null: the handler added one m=2');
+    ok(Mail::DKIM2::MessageInstance->parse($mi[0]{value})->unrecoverable,
+        'own instance over unsigned null: its body Recipe is null');
     my @info = map { $_->{value} } fields($mock2, 'X-DKIM2-Info');
-    like($info[0] // '', qr/\baction=null-body-recipe;/,
+    ok(scalar(grep { /\baction=null-body-recipe;/ } @info),
         'own instance over unsigned null: X-DKIM2-Info action=null-body-recipe');
 }
 
