@@ -10,6 +10,9 @@ typedef enum {
     DKIM2_PERMERROR,
     DKIM2_TEMPERROR,
     DKIM2_NONE,         /* no DKIM2 header fields at all (A-R dkim2=none) */
+    DKIM2_LOCALPASS,    /* every check passed and each signed Null Recipe was
+                           set by a domain this receiver accepts (-11 §13.1;
+                           A-R dkim2=localpass) */
 } dkim2_status_t;
 
 /* One hash-set from h= tag: "sha256:headerhash:bodyhash" */
@@ -17,10 +20,10 @@ typedef struct dkim2_hashset {
     char *alg;          /* "sha256" */
     char *hdr_hash;     /* base64 header hash */
     char *body_hash;    /* base64 body hash */
-    int group;          /* which "|" group (hash-all) it is in, from 0 (-09 §9.3) */
+    int group;          /* which "|" group (hash-all) it is in, from 0 (-11 §9.3) */
 } dkim2_hashset_t;
 
-/* Parsed Message-Instance header (-09 §9) */
+/* Parsed Message-Instance header (-11 §9) */
 typedef struct dkim2_mi {
     int m;                      /* m= revision number */
     char *r_raw;                /* r= base64 recipe (NULL if absent) */
@@ -35,12 +38,12 @@ typedef struct dkim2_mi {
 /* One entry in s= tag: selector:alg:sig */
 typedef struct dkim2_sigset {
     char *selector;
-    char *alg;          /* "rsa-sha256" or "ed25519-sha256" */
+    char *alg;          /* "rsa-sha256", "ed25519-sha256" or "nistp384-sha384" */
     char *sig_b64;      /* base64 signature value */
-    int group;          /* which "|" group (sig-all) it is in, from 0 (-09 §10.9) */
+    int group;          /* which "|" group (sig-all) it is in, from 0 (-11 §10.9) */
 } dkim2_sigset_t;
 
-/* Parsed DKIM2-Signature header (-09 §10) */
+/* Parsed DKIM2-Signature header (-11 §10) */
 typedef struct dkim2_sig {
     int i;                  /* i= sequence number */
     int m;                  /* m= highest MI signed */
@@ -49,7 +52,7 @@ typedef struct dkim2_sig {
     char *mf;               /* mf= decoded MAIL FROM e.g. "<user@example.com>" */
     char **rt;              /* rt= decoded RCPT TO values (NULL-terminated) */
     char *d;                /* d= signing domain */
-    char *nd;               /* nd= next-domain (-09 §10.7); NULL if absent */
+    char *nd;               /* nd= next-domain (-11 §10.7); NULL if absent */
     dkim2_sigset_t *ssets;  /* s= signature sets, in s= order */
     int n_ssets;            /* at most DKIM2_MAX_SIGNATURES */
     int n_groups;           /* "|" groups (sig-any of sig-alls; 0 or 1: one) */
@@ -99,7 +102,7 @@ typedef struct dkim2_ctx {
     int n_mi_fields, n_sig_fields;
 
     /* Body hash — computed incrementally, never buffered.
-       Holds every implemented algorithm's digest (-09 §3.1). */
+       Holds every implemented algorithm's digest (-11 §3.1). */
     dkim2_digests_t body_digests;               /* valid once body_hasher is NULL */
     dkim2_body_hasher_t *body_hasher;           /* non-NULL during body accumulation */
 
@@ -130,6 +133,11 @@ typedef struct dkim2_ctx {
     int outbound;              /* 1 = signer gate: an unsigned top Message-Instance
                                   is allowed, and the envelope in mail_from/rcpt_to
                                   is OUR next hop, not checked against the top sig */
+    char **accept_localpass;   /* NULL-terminated, or NULL: the domains whose Null
+                                  Recipes are accepted (-11 §13.1). Exact match,
+                                  ignoring ASCII case and one trailing dot. */
+    int accept_any_localpass;  /* 1 = accept a Null Recipe set by any domain: for
+                                  report tools, which have no policy to apply */
 
     /* Result */
     dkim2_status_t status;
@@ -138,7 +146,7 @@ typedef struct dkim2_ctx {
 
 /* DNS key record (from selector._domainkey.domain TXT) */
 typedef struct dkim2_pubkey {
-    char *alg;          /* "rsa" or "ed25519" */
+    char *alg;          /* "rsa", "ed25519" or "nistp384" */
     EVP_PKEY *pkey;
     int revoked;        /* p= is empty */
 } dkim2_pubkey_t;

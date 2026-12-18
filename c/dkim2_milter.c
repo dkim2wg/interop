@@ -24,9 +24,11 @@ static struct {
     char *authservid;    /* for Authentication-Results */
     char **parent_from;  /* parent_from= lines: NULL-terminated (contract E3.4) */
     int n_parent_from;
+    char **accept_localpass;    /* accept_localpass= lines: NULL-terminated */
+    int n_accept_localpass;
 } g_cfg;
 
-/* -09 §12.5 hint: a list manager that sends each recipient its own copy
+/* -11 §12.5 hint: a list manager that sends each recipient its own copy
    marks every copy with this header so the signer adds f=exploded. Its
    presence (any value; "yes" is what is sent) is the request; signing
    milters delete it before signing. */
@@ -235,7 +237,7 @@ static int add_field(SMFICTX *ctx, const char *name, char *value) {
 }
 
 /* The X-DKIM2-Exploded hints, last first (the indexes of the ones still to
-   go do not move). An X- field is outside every hash (-09 §4), so one that
+   go do not move). An X- field is outside every hash (-11 §4), so one that
    cannot be removed is only logged. */
 static void del_hints(SMFICTX *ctx, int n) {
     for (int k = n; k >= 1; k--) del_field(ctx, EXPLODED_HINT, k);
@@ -255,11 +257,13 @@ static sfsistat cb_eom(SMFICTX *ctx) {
 
     if (g_cfg.mode == 'v') {
         dkim2_verify_result_t result;
+        c->accept_localpass = g_cfg.accept_localpass;
         dkim2_do_verify(c, &result);
 
         const char *outcome =
             (result.status == DKIM2_OK)        ? "pass" :
             (result.status == DKIM2_NONE)      ? "none" :
+            (result.status == DKIM2_LOCALPASS) ? "localpass" :
             (result.status == DKIM2_FAIL)       ? "fail" :
             (result.status == DKIM2_TEMPERROR)  ? "temperror" : "permerror";
 
@@ -274,7 +278,7 @@ static sfsistat cb_eom(SMFICTX *ctx) {
 
         smfi_insheader(ctx, 0, "Authentication-Results", ar_value);
 
-        /* -09 §13.3: signatures missing or not verifying are 550 5.7.1, a
+        /* -11 §13.3: signatures missing or not verifying are 550 5.7.1, a
            key that could not be fetched (DNS) 451 4.7.5, with the -08
            string as the reply text. */
         if (result.status == DKIM2_FAIL || result.status == DKIM2_PERMERROR) {
@@ -298,15 +302,16 @@ static sfsistat cb_eom(SMFICTX *ctx) {
             .exploded     = s->n_exploded_hint > 0,
             .parent_from     = dkim2_parent_from_list,
             .parent_from_arg = g_cfg.parent_from,
+            .accept_localpass = g_cfg.accept_localpass,
         };
         char *mi_val = NULL, *sig_val = NULL;
         if (dkim2_do_sign(c, &cfg, &mi_val, &sig_val) != 0) {
             /* Signer refusal: an existing DKIM2 chain that does not verify
-               (a null body Recipe an upstream signature covers included:
-               -09 contract E2), or a From that is not Authentic for
-               our domain. Every Message-Instance's body and header hashes
+               (a Null Recipe set by a domain that is not an
+               accept_localpass= one included), or a From that is not
+               Authentic for our domain. Every Message-Instance's body and header hashes
                are checked, by the plan fed in cb_body.
-               With an upstream DKIM2-Signature, -09 §12/§13: the message is
+               With an upstream DKIM2-Signature, -11 §12/§13: the message is
                not to be signed or forwarded as it is, so it is rejected
                550 5.7.1 with the reason. Without one (as the Perl milters
                do) it is delivered unsigned: the hint and any unsigned
@@ -332,7 +337,7 @@ static sfsistat cb_eom(SMFICTX *ctx) {
                 }
                 del_hints(ctx, s->n_exploded_hint);
                 /* An unsigned Message-Instance left on the message would go
-                   out as an invalid DKIM2 field (-09 §13): tempfail, which
+                   out as an invalid DKIM2 field (-11 §13): tempfail, which
                    discards this transaction's changes, rather than send it. */
                 for (int k = s->n_mi_fields; k >= 1; k--)
                     if (del_field(ctx, "Message-Instance", k) < 0) return SMFIS_TEMPFAIL;
@@ -415,6 +420,15 @@ static void load_config(const char *path) {
             if (!p || !(p[g_cfg.n_parent_from] = strdup(v))) { perror("config"); exit(1); }
             p[++g_cfg.n_parent_from] = NULL;
             g_cfg.parent_from = p;
+        }
+        else if (strcmp(k, "accept_localpass") == 0) {
+            /* Repeatable: a domain whose signed Null Recipes are accepted
+               (mode v) or signed over (mode s). */
+            char **p = realloc(g_cfg.accept_localpass,
+                               (g_cfg.n_accept_localpass + 2) * sizeof *p);
+            if (!p || !(p[g_cfg.n_accept_localpass] = strdup(v))) { perror("config"); exit(1); }
+            p[++g_cfg.n_accept_localpass] = NULL;
+            g_cfg.accept_localpass = p;
         }
         else if (strcmp(k, "allow_null_body_recipe") == 0) {
             /* Deprecated (-09, contract E2): a null body Recipe on this

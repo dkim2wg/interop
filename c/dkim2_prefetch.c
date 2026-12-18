@@ -102,7 +102,8 @@ void dkim2_prefetch_drain(void) {
 }
 
 static int known_alg(const char *alg) {
-    return strcmp(alg, "rsa-sha256") == 0 || strcmp(alg, "ed25519-sha256") == 0;
+    return strcmp(alg, "rsa-sha256") == 0 || strcmp(alg, "ed25519-sha256") == 0
+        || strcmp(alg, "nistp384-sha384") == 0;
 }
 
 static int add_name(dkim2_prefetch_t *pf, const char *qname) {

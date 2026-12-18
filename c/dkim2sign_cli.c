@@ -11,12 +11,15 @@ static void usage(const char *prog) {
         "       [--mailfrom ADDR] [--rcptto ADDR]... [--timestamp N]\n"
         "       [--hash sha256|sha512|both]\n"
         "       [--allow-null-body-recipe] [--dns-json PATH] [--ignore-timestamps]\n"
-        "       [--exploded] [--parent-from DOMAIN]...\n"
+        "       [--exploded] [--parent-from DOMAIN]... [--accept-localpass DOMAIN]...\n"
         "A message already carrying a DKIM2 chain is verified first (keys from\n"
         "--dns-json or $DKIM2_DNS_JSON, else DNS) and is not signed if it fails.\n"
         "A null body Recipe on an UNSIGNED Message-Instance (m= above every\n"
-        "signature's m=) is signed over; one an upstream signature covers\n"
-        "fails that check. --allow-null-body-recipe is deprecated and does nothing.\n"
+        "signature's m=) is signed over. One an upstream signature covers is\n"
+        "signed over only when --accept-localpass DOMAIN (repeatable) names the\n"
+        "d= of the signature that first covered it; otherwise the chain is a\n"
+        "PERMERROR and is not signed.\n"
+        "--allow-null-body-recipe is deprecated and does nothing.\n"
         "--exploded: this hop sends copies to more than one address (f=exploded\n"
         "when i > 1; set anyway when there is more than one --rcptto).\n"
         "--parent-from DOMAIN: -d may sign for a From in this parent domain\n"
@@ -41,6 +44,8 @@ int main(int argc, char *argv[]) {
     int ignore_ts = 0, exploded = 0;
     char *parents[argc];
     int n_parents = 0;
+    char *accept[argc];
+    int n_accept = 0;
 
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "-s") == 0 && i + 1 < argc)
@@ -57,13 +62,15 @@ int main(int argc, char *argv[]) {
             timestamp = atoll(argv[++i]);
         else if (strcmp(argv[i], "--allow-null-body-recipe") == 0)
             fprintf(stderr, "warning: --allow-null-body-recipe is deprecated and does nothing "
-                            "(draft -09: a null body Recipe is always signed over)\n");
+                            "(a null body Recipe on an unsigned instance is always signed over)\n");
         else if (strcmp(argv[i], "--ignore-timestamps") == 0)
             ignore_ts = 1;
         else if (strcmp(argv[i], "--exploded") == 0)
             exploded = 1;
         else if (strcmp(argv[i], "--parent-from") == 0 && i + 1 < argc)
             parents[n_parents++] = argv[++i];
+        else if (strcmp(argv[i], "--accept-localpass") == 0 && i + 1 < argc)
+            accept[n_accept++] = argv[++i];
         else if (strcmp(argv[i], "--dns-json") == 0 && i + 1 < argc)
             dns_json = argv[++i];
         else if (strcmp(argv[i], "--hash") == 0 && i + 1 < argc) {
@@ -92,8 +99,10 @@ int main(int argc, char *argv[]) {
         .exploded               = exploded,
         .parent_from            = dkim2_parent_from_list,
         .parent_from_arg        = parents,
+        .accept_localpass       = accept,
     };
     parents[n_parents] = NULL;
+    accept[n_accept] = NULL;
     if (dns_json && *dns_json) {
         char jerr[256];
         if (dkim2_dns_json_load(dns_json, jerr, sizeof jerr) < 0) {

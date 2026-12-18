@@ -18,7 +18,7 @@ void dkim2_ctx_collect(dkim2_ctx_t *ctx) {
         if (!colon) continue;
         size_t nl = (size_t)(colon - hdr);
         /* The name without white space (folded or not) before its colon,
-           as hashing reads it (-09 §6.2): "DKIM2-Signature : x" is a
+           as hashing reads it (-11 §6.2): "DKIM2-Signature : x" is a
            DKIM2-Signature, which no header hash covers, so it must not be
            passed over as a field of some other name (the class of
            CVE-2026-129847). */
@@ -119,7 +119,7 @@ dkim2_verify_result_t dkim2_verify_message_opts(const char *eml_path,
 {
     static const dkim2_verify_opts_t defaults = { 0 };
     if (!opts) opts = &defaults;
-    dkim2_verify_result_t result = {DKIM2_PERMERROR, "failed to parse message", 0, "", 0};
+    dkim2_verify_result_t result = {DKIM2_PERMERROR, "failed to parse message", 0, "", 0, "", 0};
 
     char **headers = NULL;
     int n_headers = 0;
@@ -137,6 +137,8 @@ dkim2_verify_result_t dkim2_verify_message_opts(const char *eml_path,
     ctx.rcpt_to              = rcpt_to;
     ctx.skip_timestamp_check = skip_timestamp_check;
     ctx.undo_walk            = opts->undo_walk;
+    ctx.accept_localpass     = opts->accept_localpass;
+    ctx.accept_any_localpass = opts->accept_any_localpass;
 
     dkim2_ctx_collect(&ctx);
 

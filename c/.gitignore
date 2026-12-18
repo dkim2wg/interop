@@ -27,5 +27,6 @@ tests/test_spec07
 tests/test_milter
 tests/test_spec08
 tests/test_spec09
+tests/test_spec11
 tests/test_malformed_header
 tests/test_limits

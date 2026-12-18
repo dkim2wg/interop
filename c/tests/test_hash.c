@@ -7,7 +7,7 @@
 int main(void) {
     char out[64];
 
-    /* -09 §6.1 body hash: trailing empty lines stripped, then hash "\r\n" appended */
+    /* -11 §6.1 body hash: trailing empty lines stripped, then hash "\r\n" appended */
 
     /* Empty body → SHA256 of "\r\n" */
     assert(dkim2_body_hash("", 0, out, sizeof out) == 0);
@@ -35,7 +35,7 @@ int main(void) {
     assert(dkim2_body_hash("Other\r\n", 7, h5, sizeof h5) == 0);
     assert(strcmp(h2, h5) != 0);
 
-    /* -09 §6.2 header hash: ignored headers, lowercased names, sorted */
+    /* -11 §6.2 header hash: ignored headers, lowercased names, sorted */
 
     /* Ignored headers don't affect hash */
     const char *hdrs_a[] = {
@@ -80,7 +80,7 @@ int main(void) {
     assert(dkim2_header_hash(hdrs_f, 1, hf, sizeof hf) == 0);
     assert(strcmp(he, hf) == 0);
 
-    /* -09 §6.2 steps 3+6: a header folded IMMEDIATELY after the colon must
+    /* -11 §6.2 steps 3+6: a header folded IMMEDIATELY after the colon must
        canonicalize identically to the unfolded form. The leading WSP has to be
        deleted AFTER unfolding — the space that opens the continuation line
        becomes leading WSP of the value only once the CRLF is removed. Mailman
@@ -96,7 +96,7 @@ int main(void) {
     assert(strcmp(hg, hh) == 0);
     assert(strcmp(hi, hh) == 0);
 
-    /* -09 §4: HDRMAINT-survey names are unsigned */
+    /* -11 §4: HDRMAINT-survey names are unsigned */
     const char *hdrs_05[] = {
         "From: sender@example.com\r\n",
         "Subject: Test\r\n",
@@ -135,7 +135,7 @@ int main(void) {
     assert(dkim2_header_hash(hdrs_arcx, 3, harcx, sizeof harcx) == 0);
     assert(strcmp(harcx, hb) != 0);
 
-    /* -09 §3: both hashing algorithms are implemented */
+    /* -11 §3: both hashing algorithms are implemented */
     assert(dkim2_hash_alg_index("sha256") == 0);
     assert(dkim2_hash_alg_index("sha512") == 1);
     assert(dkim2_hash_alg_index("SHA512") == 1);   /* RFC 5234: case-insensitive */
@@ -216,7 +216,7 @@ int main(void) {
         }
     }
 
-    /* -09 §6.2: WSP before the colon is deleted -- the name is the name */
+    /* -11 §6.2: WSP before the colon is deleted -- the name is the name */
     {
         char *c = dkim2_header_canon("Subject \t: hi\r\n");
         assert(c && strcmp(c, "subject:hi\r\n") == 0);

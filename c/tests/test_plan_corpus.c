@@ -167,7 +167,7 @@ static void check_file(const char *path, const char *label) {
     }
 
     /* The full verdict. */
-    dkim2_verify_opts_t ou = { 1, 1, 0 }, op = { 0, 1, step };
+    dkim2_verify_opts_t ou = { 1, 1, 0, NULL, 0 }, op = { 0, 1, step, NULL, 0 };
     t0 = now();
     dkim2_verify_result_t ru = dkim2_verify_message_opts(path, NULL, NULL, 1, &ou);
     t1 = now();

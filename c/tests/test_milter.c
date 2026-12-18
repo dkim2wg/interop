@@ -302,7 +302,7 @@ int main(void) {
         CHECK(c.n_chg == 1 && strcmp(c.chg[0], "Message-Instance[1]=(delete)") == 0);
 
         /* libmilter refusing a change: an unsigned Message-Instance that
-           cannot be removed must not go out (-09 §13), so tempfail */
+           cannot be removed must not go out (-11 §13), so tempfail */
         g_n_log = 0;
         g_fail_header = "Message-Instance";
         CHECK(run(&c, "<a@example.net>", one, mi_only, body) == SMFIS_TEMPFAIL);
@@ -336,6 +336,72 @@ int main(void) {
         CHECK(logged("could not add DKIM2-Signature"));
         g_fail_header = NULL;
         set_mode('s', "example.net");
+    }
+
+    /* -11 §13.1: a signed null body Recipe. The list signs over its own
+       unsigned null at m=2; downstream that chain is a localpass where
+       accept_localpass= names the list's domain, else a PERMERROR (§14.2). */
+    {
+        const char *body2 = "Changed\r\n";
+        const char *content[] = { "From: a@example.com\r\n", "To: list@lists.example.org\r\n",
+                                  "Subject: hi\r\n" };
+        unsigned char hh[DKIM2_MAX_HASH_LEN], bh[DKIM2_MAX_HASH_LEN];
+        char hh64[64], bh64[64], mi2[512], sign[4096] = "";
+        dkim2_header_hash_raw(content, 3, hh);
+        dkim2_body_hash_raw(body2, strlen(body2), bh);
+        b64_encode(hh, 32, hh64, sizeof hh64);
+        b64_encode(bh, 32, bh64, sizeof bh64);
+        snprintf(mi2, sizeof mi2, "m=2; h=sha256:%s:%s; r=eyJiIjpudWxsfQ==;", hh64, bh64);
+
+        set_mode('s', "example.org");
+        hdr_t own_null[] = { { "Message-Instance", mi2 }, { "DKIM2-Signature", sig1 },
+                             { "Message-Instance", mi1 }, { "From", "a@example.com" },
+                             { "To", "list@lists.example.org" }, { "Subject", "hi" }, { NULL, NULL } };
+        CHECK(run(&c, "<list-bounces@lists.example.org>", dest, own_null, body2) == SMFIS_ACCEPT);
+        CHECK(c.n_add == 1 && added_with(&c, "DKIM2-Signature", "i=2; m=2;"));
+        if (c.n_add == 1) snprintf(sign, sizeof sign, "%s", strchr(c.add[0], ':') + 2);
+        hdr_t null_chain[] = { { "DKIM2-Signature", sign }, { "Message-Instance", mi2 },
+                               { "DKIM2-Signature", sig1 }, { "Message-Instance", mi1 },
+                               { "From", "a@example.com" }, { "To", "list@lists.example.org" },
+                               { "Subject", "hi" }, { NULL, NULL } };
+
+        /* verify: rejected unless accept_localpass= names the domain that set it */
+        set_mode('v', NULL);
+        CHECK(run(&c, "<list-bounces@lists.example.org>", dest, null_chain, body2) == SMFIS_REJECT);
+        CHECK(c.n_ins == 1 && strcmp(c.ins[0], "Authentication-Results: mx.test; dkim2=permerror "
+                                               "(PERMERROR: Message-Instance m=2 has a null recipe)") == 0);
+        CHECK(strcmp(c.rcode, "550") == 0 && strcmp(c.xcode, "5.7.1") == 0);
+        CHECK(strcmp(c.reply, "PERMERROR: Message-Instance m=2 has a null recipe") == 0);
+        g_cfg.accept_localpass = (char *[]){ "example.com", NULL };
+        CHECK(run(&c, "<list-bounces@lists.example.org>", dest, null_chain, body2) == SMFIS_REJECT);
+        g_cfg.accept_localpass = (char *[]){ "example.com", "Example.ORG", NULL };
+        CHECK(run(&c, "<list-bounces@lists.example.org>", dest, null_chain, body2) == SMFIS_ACCEPT);
+        CHECK(c.n_ins == 1 && strcmp(c.ins[0], "Authentication-Results: mx.test; dkim2=localpass "
+                                               "(Message-Instance m=2 has a null recipe)") == 0);
+        CHECK(c.rcode[0] == '\0');
+        g_cfg.accept_localpass = NULL;
+
+        /* sign: refused unless accept_localpass= names the domain that set it */
+        set_mode('s', "dest.example");
+        char *final[] = { "<y@final.example>", NULL };
+        CHECK(run(&c, "<r1@dest.example>", final, null_chain, body2) == SMFIS_REJECT);
+        CHECK(strcmp(c.rcode, "550") == 0 && strcmp(c.xcode, "5.7.1") == 0);
+        CHECK(strcmp(c.reply, "not signing: upstream DKIM2 chain result=permerror (PERMERROR: "
+                              "Message-Instance m=2 has a null recipe), set by example.org") == 0);
+        const char *conf = "/tmp/dkim2_test_milter_lp.conf";
+        FILE *cf = fopen(conf, "w");
+        fprintf(cf, "socket=inet:1@localhost\nmode=s\ndomain=dest.example\nselector=sel\n"
+                    "privkey=%s\nalg=ed25519-sha256\naccept_localpass=other.example\n"
+                    "accept_localpass=Example.ORG\n", KEY);
+        fclose(cf);
+        load_config(conf);
+        remove(conf);
+        CHECK(g_cfg.n_accept_localpass == 2);
+        CHECK(run(&c, "<r1@dest.example>", final, null_chain, body2) == SMFIS_ACCEPT);
+        CHECK(added_with(&c, "DKIM2-Signature", "i=3; m=2;"));
+        g_cfg.accept_localpass = NULL;      /* leaks the two strings: a test */
+        g_cfg.n_accept_localpass = 0;
+        g_n_log = 0;
     }
 
     /* verify: a PERMERROR is 550 5.7.1 with the -08 string */

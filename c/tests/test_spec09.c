@@ -111,7 +111,7 @@ static void test_null_recipe(void) {
     CHECK_MSG(verify(&m), "PERMERROR: Message-Instance m=2 has a null recipe");
     msg_free(&m);
 
-    /* at m=1, with nothing below it to check: still a PERMERROR */
+    /* at m=1, with nothing below it to check: the same error */
     msg_init(&m, "a@example.com", "test", "Hello\r\n");
     add_mi(&m, "{\"b\":null}");
     add_sig(&m, 1, 1, "example.com", "<a@example.com>", "<list@lists.example.org>", NULL);
@@ -141,15 +141,15 @@ static void test_null_recipe(void) {
     msg_free(&m);
 
     /* the signer's own view: an unsigned null above every signature is
-       not an error; a signed one still is */
+       a pass; a signed one is the §14.2 PERMERROR (no domain is listed) */
     base_signed(&m, "a@example.com");
     snprintf(m.body, sizeof m.body, "Something else\r\n");
     add_mi(&m, "{\"b\":null}");
     CHECK_PASS(verify_mode(&m, 1));
     {
         char err[512];
-        CHECK(lib_sign(&m, "example.com", "<a@example.com>", (char *[]){ "<r@dest.example>", NULL },
-                       0, err, sizeof err, NULL, 0) == 0);
+        CHECK(lib_sign(&m, "example.org", "<list-bounces@lists.example.org>",
+                       (char *[]){ "<r@dest.example>", NULL }, 0, err, sizeof err, NULL, 0) == 0);
         /* once signed, everyone downstream sees the null */
         CHECK_MSG(verify(&m), "PERMERROR: Message-Instance m=2 has a null recipe");
         /* and the next signer refuses it */

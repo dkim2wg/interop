@@ -22,7 +22,7 @@
     snprintf(result->message, sizeof result->message, fmt, ##__VA_ARGS__); \
     return; } while(0)
 
-/* -09 §12.8 canonicalization — same as in dkim2_sign.c.
+/* -11 §12.8 canonicalization — same as in dkim2_sign.c.
    Forward-declare to avoid duplicating code; share via static inline or header.
    Here we duplicate for self-containment. */
 static char *canon_for_sig(const char *hdr) {
@@ -65,7 +65,7 @@ static void unbracket(const char *s, char *out, size_t outsz) {
     out[n] = '\0';
 }
 
-/* -09 §14.4 envelope comparison: local-part case-sensitive, domain
+/* -11 §14.4 envelope comparison: local-part case-sensitive, domain
    case-insensitive, angle brackets ignored; two null senders (<>) are equal. */
 static int env_addr_eq(const char *a, const char *b) {
     char ab[512], bb[512];
@@ -80,10 +80,23 @@ static int env_addr_eq(const char *a, const char *b) {
     return strcasecmp(aat + 1, bat + 1) == 0;           /* domain: case-insensitive */
 }
 
+/* d is in list (NULL-terminated, or NULL): an exact match, ignoring ASCII
+   case and one trailing dot. */
+static int domain_listed(const char *d, char **list) {
+    size_t dl = strlen(d);
+    if (dl && d[dl - 1] == '.') dl--;
+    for (char **p = list; p && *p; p++) {
+        size_t pl = strlen(*p);
+        if (pl && (*p)[pl - 1] == '.') pl--;
+        if (pl == dl && strncasecmp(*p, d, dl) == 0) return 1;
+    }
+    return 0;
+}
+
 static int is_null_path(const char *path) { return path && strcmp(path, "<>") == 0; }
 
 /* Some rt= address of p whose (A-label) domain relaxed-matches p2 as
-   Parameter1 (-09 §7.2: a domain literal never matches). */
+   Parameter1 (-11 §7.2: a domain literal never matches). */
 static int rt_matches(const dkim2_sig_t *p, const char *p2) {
     for (int j = 0; p->rt && p->rt[j]; j++) {
         char rd[512];
@@ -103,9 +116,9 @@ static int matches_rt(const char *p1, const dkim2_sig_t *p) {
     return 0;
 }
 
-/* -09 Chain of Custody (§7.1 items 1 and 2, §14.4; contract C4) over the
+/* -11 Chain of Custody (§7.1 items 1 and 2, §14.4; contract C4) over the
    signatures in ascending i= order. 0, or -1 with the error in msg: FAIL
-   (-09 §14.4, contract D5), but PERMERROR for a missing mf=.
+   (-11 §14.4, contract D5), but PERMERROR for a missing mf=.
    Every signature after the first is checked against the one before it:
    after an nd= hop its d= must be that nd=; an nd= hop, or a null mf=, needs
    an rt= domain of the previous hop that relaxed-matches its d= (rt= is
@@ -115,7 +128,7 @@ static int matches_rt(const char *p1, const dkim2_sig_t *p) {
    mf=/rt= domains are compared as A-labels (§18). */
 static int check_custody(dkim2_sig_t **sig_arr, int n_sigs, char *msg, size_t msgsz);
 
-/* ---- From Authentic (-09 §11, §14.8; contract C5) ---- */
+/* ---- From Authentic (-11 §11, §14.8; contract C5) ---- */
 
 /* The values of a message's From fields, bottom-up (v[0] is the last From
    field, as header Recipes number them). */
@@ -174,7 +187,7 @@ static dkim2_policy_t dpr_get(dpr_cache_t *c, const char *dom) {
     return pol;
 }
 
-/* -09 §14.8 for one (signature d=, From fields) pair, contract E3.1: the
+/* -11 §14.8 for one (signature d=, From fields) pair, contract E3.1: the
    first failing step, with the From domain in dom (A-label, lowercased, no
    trailing dot) when there is one. The policy is looked up (through cache)
    only when the downward match fails and the upward one holds. */
@@ -281,6 +294,43 @@ static int from_undo(const dkim2_mi_t *mi, const fromlist_t *cur, fromlist_t *pr
     return rc;
 }
 
+/* The Message-Instance's Recipe document, or NULL when it has none or it
+   cannot be read. The caller frees it with cJSON_Delete. */
+static cJSON *mi_recipe(const dkim2_mi_t *mi) {
+    if (!mi->r_raw) return NULL;
+    size_t max = strlen(mi->r_raw) * 3 / 4 + 4;
+    unsigned char *json = malloc(max + 1);
+    if (!json) return NULL;
+    int len = b64_decode(mi->r_raw, json, max);
+    cJSON *root = NULL;
+    if (len > 0) {
+        json[len] = '\0';
+        root = dkim2_recipe_parse((const char *)json);
+    }
+    free(json);
+    return root;
+}
+
+int dkim2_mi_body_keeps_from(const dkim2_mi_t *mi) {
+    cJSON *root = mi_recipe(mi);
+    if (!root) return 0;
+    const cJSON *b = cJSON_GetObjectItemCaseSensitive(root, "b");
+    int keeps = b && !cJSON_IsNull(b);
+    const cJSON *h = cJSON_GetObjectItemCaseSensitive(root, "h");
+    for (const cJSON *f = h ? h->child : NULL; f && keeps; f = f->next)
+        if (f->string && strcasecmp(f->string, "from") == 0) keeps = 0;
+    cJSON_Delete(root);
+    return keeps;
+}
+
+/* The index in sig_arr (ascending i=) of the first signature whose m= is
+   at or above m: the hop that sent instance m. -1 when there is none. */
+static int covering_sig(dkim2_sig_t **sig_arr, int n_sigs, int m) {
+    for (int k = 0; k < n_sigs; k++)
+        if (sig_arr[k]->m >= m) return k;
+    return -1;
+}
+
 int dkim2_mi_changes_from(const dkim2_mi_t *mi) {
     fromlist_t none = { NULL, 0 }, prev;
     int rc = from_undo(mi, &none, &prev);
@@ -288,7 +338,7 @@ int dkim2_mi_changes_from(const dkim2_mi_t *mi) {
     return rc != 0;     /* a Recipe naming From, or one we cannot read */
 }
 
-/* The pairs of -09 §11 (contract C5 as corrected by Ruling 19): the From in
+/* The pairs of -11 §11 (contract C5 as corrected by Ruling 19): the From in
    effect when each signature was made. State k is the message as it was when
    m=k was the highest instance. The From fields of state m(i=1) are checked
    with i=1, and for each i >= 2 where some instance k with m(i-1) < k <= m(i)
@@ -297,7 +347,7 @@ int dkim2_mi_changes_from(const dkim2_mi_t *mi) {
    instances above the top signature's m= (the signer gate leaves the
    unsigned top to the signer's own check). sig_arr is ascending i= from 1;
    the instances are contiguous 1..N (both checked already). Each pair is
-   judged by from_pair_error (-09 §14.8, contract E3), in i= order.
+   judged by from_pair_error (-11 §14.8, contract E3), in i= order.
    0, or -1 with the error in msg. */
 static int check_from_authentic(const dkim2_ctx_t *ctx, dkim2_sig_t **sig_arr, int n_sigs,
                                 char *msg, size_t msgsz) {
@@ -342,6 +392,29 @@ static int check_from_authentic(const dkim2_ctx_t *ctx, dkim2_sig_t **sig_arr, i
         prev_m = s->m;
         if (!due || at < 0 || state_of[at] < 0) continue;
         if (from_pair_error(&lists[state_of[at]], s, &cache, msg, msgsz) < 0) {
+            rc_out = -1;
+            goto done;
+        }
+    }
+    /* -11 §11.2, §14.8: an instance above m=1 with a Body Recipe other
+       than the Null Recipe and no Recipe for From passes only when its From
+       is Authentic for the hop that sent it. After every check above. */
+    for (int k = 0; k < n_sigs; k++) {
+        const dkim2_sig_t *s = sig_arr[k];
+        for (int vi = 0; vi < n_mi; vi++) {
+            int m = mis[vi]->m;
+            if (m < 2 || covering_sig(sig_arr, n_sigs, m) != k) continue;
+            if (!dkim2_mi_body_keeps_from(mis[vi])) continue;
+            char dom[512];
+            int fp = state_of[vi] < 0 ? FP_NOT_AUTH
+                   : from_pair(&lists[state_of[vi]], s->d, &cache, dom, sizeof dom);
+            if (fp == FP_OK) continue;
+            if (fp == FP_TEMP)
+                snprintf(msg, msgsz, "TEMPERROR: DKIM2-Signature i=%d policy for %s unavailable",
+                         s->i, dom);
+            else
+                snprintf(msg, msgsz,
+                         "PERMERROR: Message-Instance m=%d From header field is unchanged", m);
             rc_out = -1;
             goto done;
         }
@@ -395,22 +468,24 @@ static int check_custody(dkim2_sig_t **sig_arr, int n_sigs, char *msg, size_t ms
     return 0;
 }
 
-/* -09 §3.5/§10.9: the signing algorithms we implement, by exact
+/* -11 §3.6/§10.9: the signing algorithms we implement, by exact
    (case-significant) name. Anything else -- mldsa44 (deferred, contract
    D8) and the old mldsa44-ed25519-sha512 included -- is "algorithm
    unknown", a PERMERROR item (§14.6 step 4). */
 static int known_sig_alg(const char *alg) {
-    return strcmp(alg, "rsa-sha256") == 0 || strcmp(alg, "ed25519-sha256") == 0;
+    return strcmp(alg, "rsa-sha256") == 0 || strcmp(alg, "ed25519-sha256") == 0
+        || strcmp(alg, "nistp384-sha384") == 0;
 }
 
 /* The key type an implemented algorithm needs (dkim2_pubkey_t.alg). */
 static const char *sig_alg_key_type(const char *alg) {
-    return strcmp(alg, "rsa-sha256") == 0 ? "rsa" : "ed25519";
+    return strcmp(alg, "rsa-sha256") == 0 ? "rsa"
+         : strcmp(alg, "nistp384-sha384") == 0 ? "nistp384" : "ed25519";
 }
 
 static int is_fws_c(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 
-/* The DKIM2-Signature value as it was signed (-09 §12.8, §14.6 step 2):
+/* The DKIM2-Signature value as it was signed (-11 §12.8, §14.6 step 2):
    in the s= tag (its name exactly "s", FWS allowed before the "="), every
    signature value -- the text after an item's second ':' up to the next
    ',' or '|' -- is removed. Selectors, algorithm names and every ':' ','
@@ -477,7 +552,7 @@ static unsigned char *build_verify_input(
     size_t *out_len) {
     /* Build signing input for target_sig: include only MI headers with m <=
        target_sig->m, and only DKIM2-Signature headers with i <= target_sig->i.
-       The email stores them newest-first; -09 §12.8 requires ascending order. */
+       The email stores them newest-first; -11 §12.8 requires ascending order. */
     const int MAX = 64;
     dkim2_mi_t *mi_arr[MAX]; int n_mi = 0;
     dkim2_sig_t *sig_arr[MAX]; int n_sig = 0;
@@ -578,8 +653,8 @@ static int undo_walk(
     }
 
     int ret = 0;
-    /* -09 §5.2: a null body Recipe means the previous body cannot be
-       recreated -- but header Recipes are mandatory (-09 §5.1), so the header
+    /* -11 §5.2: a null body Recipe means the previous body cannot be
+       recreated -- but header Recipes are mandatory (-11 §5.1), so the header
        history can still be walked. Once set (sticky), every lower instance
        is checked on its header hashes only and body Recipes are not applied. */
     int body_gone = 0;
@@ -596,7 +671,7 @@ static int undo_walk(
                 dkim2_header_hash_raw_alg((const char **)content, n_content, a, t->hdr.d[a]);
             }
         }
-        /* -09 §14.7 (contract D4): every hash-set in h= order, each its
+        /* -11 §14.7 (contract D4): every hash-set in h= order, each its
            header hash before its body hash, combined over the "|" groups.
            The body hash is only compared where there are body bytes (or,
            at the top, the caller's digest) and no null body Recipe above. */
@@ -620,7 +695,7 @@ static int undo_walk(
             }
         }
 
-        /* -09 §12.1: even the bottom (m=1) instance MAY carry Recipes
+        /* -11 §12.1: even the bottom (m=1) instance MAY carry Recipes
            ("if it is wished to record any changes made to a message as it
            enters the DKIM2 ecosystem"), so a malformed r= there must be
            reported exactly like on any other instance -- this check is NOT
@@ -636,7 +711,7 @@ static int undo_walk(
             } else {
                 int r_json_len = (int)b64_decode(mi->r_raw, r_json_bytes, decoded_max);
                 if (r_json_len <= 0) {
-                    /* -09 §14.2: a malformed r= base64 payload is a
+                    /* -11 §14.2: a malformed r= base64 payload is a
                        syntax error -- distinct from, and reported before,
                        a post-decode JSON parse failure. This used to
                        silently `continue`, the same silent-drop shape as
@@ -652,7 +727,7 @@ static int undo_walk(
                 r_json_bytes[r_json_len] = '\0';
                 const char *rj = (const char *)r_json_bytes;
 
-                /* -09 §14.2: "errors in a JSON object specifying Recipes
+                /* -11 §14.2: "errors in a JSON object specifying Recipes
                    should be called out specifically". dkim2_apply_body_recipe()
                    and dkim2_apply_header_recipe() both return NULL on a
                    cJSON_Parse() failure with no way to distinguish that from
@@ -663,7 +738,7 @@ static int undo_walk(
                    JSON directly here, before either apply_*_recipe() call, so
                    that failure is reported specifically instead of vanishing. */
                 /* dkim2_recipe_parse(): a duplicate key (ignoring case) and
-                   anything the -09 §5 schema forbids are invalid JSON too. */
+                   anything the -11 §5 schema forbids are invalid JSON too. */
                 cJSON *probe = dkim2_recipe_parse(rj);
                 if (!probe) {
                     free(r_json_bytes);
@@ -752,7 +827,7 @@ done:
     return ret;
 }
 
-/* -09 §14.2 structure, contract C9 steps a..h: what the field names and
+/* -11 §14.2 structure, contract C9 steps a..h: what the field names and
    their m=/i= numbers alone decide, the first that applies being primary.
    0, or -1 with the PERMERROR in msg. */
 static int structure_error(const dkim2_ctx_t *ctx, int outbound, char *msg, size_t msgsz) {
@@ -868,21 +943,24 @@ static const dkim2_badfield_t *bad_field(const dkim2_ctx_t *ctx, int is_sig, int
     return NULL;
 }
 
-/* -09 §14.2 Message-Instance content, by ascending m= (after the structure
+/* -11 §14.2 Message-Instance content, by ascending m= (after the structure
    checks: m= is 1..N, each once): a field that did not parse reports its
    own error; otherwise its r= on its own, whether or not the chain walk
    reaches it -- base64 that does not decode is a syntax error, a document
    that does not parse or breaks the §5 schema as a whole (duplicate or
    uppercase keys, "h"/"b" of the wrong type, ...) is invalid JSON, and
    then the first step that breaks it is "recipe <path> is invalid"
-   (dkim2_recipe_parse_ex; contract D6, E6), and then a null body Recipe
-   is "has a null recipe" (-09 §14.2, contract E2), whether or not the body
-   below could have been checked. A Recipe that does not fit the message (a
-   copy past the end) is the walk's to find (§14.7). In outbound mode (the
+   (dkim2_recipe_parse_ex; contract D6, E6). A Recipe that does not fit the
+   message (a copy past the end) is the walk's to find (§14.7). 0, or -1
+   with the error in msg. On 0, nulls[0..*n_nulls) (room for
+   DKIM2_MAX_CHAIN_LENGTH) holds the m= of each instance with a Null Recipe
+   that a signature covers, ascending (-11 §13.1). In outbound mode (the
    signer's own view of the chain) the instances above every
-   validly-numbered signature's m= are this hop's own, not yet signed: their
-   null is not an error (E2). 0, or -1 with the error in msg. */
-static int mi_content_error(const dkim2_ctx_t *ctx, char *msg, size_t msgsz) {
+   validly-numbered signature's m= are this hop's own, not yet signed, and
+   are left out. */
+static int mi_content_error(const dkim2_ctx_t *ctx, int *nulls, int *n_nulls,
+                            char *msg, size_t msgsz) {
+    *n_nulls = 0;
     int covered = DKIM2_MAX_CHAIN_LENGTH;
     if (ctx->outbound) {
         covered = 0;
@@ -927,15 +1005,12 @@ static int mi_content_error(const dkim2_ctx_t *ctx, char *msg, size_t msgsz) {
         const cJSON *body = cJSON_GetObjectItemCaseSensitive(r, "b");
         int null_body = body && cJSON_IsNull(body);
         cJSON_Delete(r);
-        if (null_body && mi->m <= covered) {
-            snprintf(msg, msgsz, "PERMERROR: Message-Instance m=%d has a null recipe", mi->m);
-            return -1;
-        }
+        if (null_body && mi->m <= covered) nulls[(*n_nulls)++] = mi->m;
     }
     return 0;
 }
 
-/* -09 §14.2 DKIM2-Signature content, by ascending i= (sig_arr: every
+/* -11 §14.2 DKIM2-Signature content, by ascending i= (sig_arr: every
    signature, i= 1..n_sigs): a field that did not parse reports its own
    error -- the parser has checked its tags, that every s= item's value is
    a padded base64string, the §10.9 duplicate Selector rule and the local
@@ -976,7 +1051,7 @@ int dkim2_undo_walk_trace(dkim2_mi_t **mi_arr, int n_mi, char **hdrs, int n_hdrs
                      errbuf, errbufsz, trace);
 }
 
-/* -09 §14.7 over ctx->mi_list, sorted by m=. The planned walk (dkim2_plan.c) by
+/* -11 §14.7 over ctx->mi_list, sorted by m=. The planned walk (dkim2_plan.c) by
    default: on the plan the caller fed (ctx->plan, e.g. the milter's
    streamed body), else on one made here from ctx->body. The undo walk when
    asked (ctx->undo_walk), when there are no body bytes at all (digest-only
@@ -1021,7 +1096,7 @@ static int verify_ctx_mi_chain(const dkim2_ctx_t *ctx, char *errbuf, size_t errb
                             ctx->body, ctx->body_len, ctx, errbuf, errbufsz);
 }
 
-/* -09 §14.5/§14.6 for one DKIM2-Signature (contract D3). Each s= item
+/* -11 §14.5/§14.6 for one DKIM2-Signature (contract D3). Each s= item
    (at most DKIM2_MAX_SIGNATURES: the parser's limit) gets a result: an
    algorithm not implemented here is PERMERROR "selector <s> algorithm
    unknown", with no key fetched; a key that cannot be had is the §14.5
@@ -1053,7 +1128,7 @@ static void verify_signature(const dkim2_ctx_t *ctx, dkim2_sig_t *sig,
                      dns_status == DKIM2_TEMPERROR ? DKIM2_KEYERR_FETCH : DKIM2_KEYERR_SYNTAX;
         } else if (strcmp(key->alg, sig_alg_key_type(ss->alg)) != 0) {
             r[j] = DKIM2_R_PERMERROR;
-            why[j] = DKIM2_KEYERR_ALG;                      /* -09 §10.9 */
+            why[j] = DKIM2_KEYERR_ALG;                      /* -11 §10.9 */
         } else {
             /* The signed input is the same for every item (§12.8). */
             if (!input && !input_failed) {
@@ -1095,9 +1170,11 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
     result->sig_i = 0;
     result->domain[0] = '\0';
     result->fully_verified = 0;
+    result->null_refused_domain[0] = '\0';
+    result->null_refused_m = 0;
 
     /* No DKIM2 header fields at all: NONE (A-R dkim2=none), not a
-       PERMERROR (-09 §14.2, contract E1). */
+       PERMERROR (-11 §14.2, contract E1). */
     if (!ctx->mi_list && !ctx->sig_list && !ctx->bad_list)
         SETSTATUS(DKIM2_NONE, "NONE: No DKIM2 header fields found");
 
@@ -1131,13 +1208,14 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
         snprintf(result->domain, sizeof result->domain, "%s", latest->d ? latest->d : "");
     }
 
+    int nulls[DKIM2_MAX_CHAIN_LENGTH], n_nulls;
     {
         char rbuf[256];
-        if (mi_content_error(ctx, rbuf, sizeof rbuf) < 0)
+        if (mi_content_error(ctx, nulls, &n_nulls, rbuf, sizeof rbuf) < 0)
             SETSTATUS(rbuf[0] == 'T' ? DKIM2_TEMPERROR : DKIM2_PERMERROR, "%s", rbuf);
     }
 
-    /* -09 §14.7: every Message-Instance's hashes, undoing Recipes for the
+    /* -11 §14.7: every Message-Instance's hashes, undoing Recipes for the
        inner ones. A walk that fails is the primary error, whatever is
        wrong with the signatures. */
     if (ctx->mi_list) {
@@ -1165,7 +1243,7 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
         return;
     }
 
-    /* -09 §14.3: not Fully Verified when made more than 14 days before
+    /* -11 §14.3: not Fully Verified when made more than 14 days before
        delivery (now), or from more than one day ahead of it. */
     if (!ctx->skip_timestamp_check) {
         uint64_t now = (uint64_t)time(NULL);
@@ -1180,7 +1258,7 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
         }
     }
 
-    /* -09 §14.4: an nd= on the topmost (highest i=) DKIM2-Signature names a
+    /* -11 §14.4: an nd= on the topmost (highest i=) DKIM2-Signature names a
        next signature that is not there ("unexpected nd= tag"). Non-top nd=
        adjacency is checked with the Chain of Custody below. In outbound
        (signer gate) mode the signer has already required nd= to name its own
@@ -1189,7 +1267,7 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
     if (!ctx->outbound && latest->nd && latest->nd[0])
         SETSTATUS(DKIM2_FAIL, "FAIL: DKIM2-Signature i=%d unexpected nd= tag", latest->i);
 
-    /* -09 §14.4: Envelope MAIL FROM must match top sig's mf= (domain
+    /* -11 §14.4: Envelope MAIL FROM must match top sig's mf= (domain
        case-insensitive, local-part case-sensitive, null sender aware). */
     if (!ctx->outbound && ctx->mail_from && latest->mf) {
         if (!env_addr_eq(ctx->mail_from, latest->mf))
@@ -1198,7 +1276,7 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
                 latest->i, ctx->mail_from);
     }
 
-    /* RCPT TO: every envelope recipient must appear in rt= (-09 §14.4: domains
+    /* RCPT TO: every envelope recipient must appear in rt= (-11 §14.4: domains
        match case-insensitively). */
     if (!ctx->outbound && ctx->rcpt_to && latest->rt) {
         for (int i = 0; ctx->rcpt_to[i]; i++) {
@@ -1212,7 +1290,7 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
         }
     }
 
-    /* -09 §14.4: the Chain of Custody, from the tags alone (before any DNS
+    /* -11 §14.4: the Chain of Custody, from the tags alone (before any DNS
        or crypto work). */
     {
         char cmsg[256];
@@ -1220,7 +1298,7 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
             SETSTATUS(cmsg[0] == 'F' ? DKIM2_FAIL : DKIM2_PERMERROR, "%s", cmsg);
     }
 
-    /* -09 §14.5 and §14.6, one step per signature from i=1 up (contract
+    /* -11 §14.5 and §14.6, one step per signature from i=1 up (contract
        D3, amending C9): each s= item's key, then its signature, then the
        items combined over the "," lists and "|" groups. The lowest i=
        whose combination is not PASS is the primary error. */
@@ -1238,13 +1316,27 @@ void dkim2_do_verify(dkim2_ctx_t *ctx, dkim2_verify_result_t *result) {
     result->sig_i = latest->i;
     snprintf(result->domain, sizeof result->domain, "%s", latest->d ? latest->d : "");
 
-    /* -09 §14.8: every From the Recipes show, and the current one, is
+    /* -11 §14.8: every From the Recipes show, and the current one, is
        Authentic for its relevant signature. */
     {
         char fmsg[512];
         if (check_from_authentic(ctx, sig_arr, n_sigs, fmsg, sizeof fmsg) < 0)
             SETSTATUS(fmsg[0] == 'F' ? DKIM2_FAIL : fmsg[0] == 'T' ? DKIM2_TEMPERROR
                                                                    : DKIM2_PERMERROR, "%s", fmsg);
+    }
+
+    /* -11 §13.1: Correctly Transported, not Fully Verified. §14.2: a Null
+       Recipe this receiver does not accept is a PERMERROR that names it. */
+    if (n_nulls) {
+        for (int k = 0; k < n_nulls && !ctx->accept_any_localpass; k++) {
+            int si = covering_sig(sig_arr, n_sigs, nulls[k]);
+            const char *d = si >= 0 && sig_arr[si]->d ? sig_arr[si]->d : "(unknown)";
+            if (domain_listed(d, ctx->accept_localpass)) continue;
+            snprintf(result->null_refused_domain, sizeof result->null_refused_domain, "%s", d);
+            result->null_refused_m = nulls[k];
+            SETSTATUS(DKIM2_PERMERROR, "PERMERROR: Message-Instance m=%d has a null recipe", nulls[k]);
+        }
+        SETSTATUS(DKIM2_LOCALPASS, "Message-Instance m=%d has a null recipe", nulls[0]);
     }
 
     result->status = DKIM2_OK;

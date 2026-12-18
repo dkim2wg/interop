@@ -1,9 +1,10 @@
 /* Signer gate: dkim2_sign_message / dkim2_do_sign must verify an existing
    DKIM2 chain (outbound mode: the unsigned top Message-Instance is the one
-   being signed) before extending it. Draft -09 (contract E2): a null body
-   Recipe on an UNSIGNED instance (m= above every validly-numbered
-   DKIM2-Signature's m=, top or not) is signed over; a null already signed
-   upstream is "has a null recipe" and refused. allow_null_body_recipe is
+   being signed) before extending it. A null body Recipe on an UNSIGNED
+   instance (m= above every validly-numbered DKIM2-Signature's m=, top or
+   not) is signed over; a null already signed upstream is a PERMERROR
+   (-11 §14.2), refused here: accept_localpass is not set (that
+   is tests/test_spec11.c). allow_null_body_recipe is
    deprecated and changes nothing, so every case runs with it 0 and 1.
 
    Usage: test_signer_gate <fixture-dir> <dns.json> <key.pem>
@@ -19,6 +20,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define NULL_REFUSAL "not signing: upstream DKIM2 chain result=permerror " \
+                     "(PERMERROR: Message-Instance m=2 has a null recipe), set by test2.dkim2.com"
 
 static const char *g_dir, *g_key;
 static int g_fail;
@@ -283,33 +287,28 @@ int main(int argc, char **argv) {
     expect("null-top.eml",         1, 1, NULL);
     expect("null-top-forged.eml",  0, 0, "not signing");
     expect("null-top-forged.eml",  1, 0, "not signing");
-    /* the null m=2 is already signed i=2/m=2 upstream: that chain fails */
-    expect("null-top-signed.eml",  0, 0, "PERMERROR: Message-Instance m=2 has a null recipe");
-    expect("null-top-signed.eml",  1, 0, "PERMERROR: Message-Instance m=2 has a null recipe");
+    /* the null m=2 is already signed i=2/m=2 upstream */
+    expect("null-top-signed.eml",  0, 0, NULL_REFUSAL);
+    expect("null-top-signed.eml",  1, 0, NULL_REFUSAL);
     /* A signature with m=k covers 1..k: an unsigned null m=2 under an
        unsigned ordinary m=3 is still uncovered (highest valid m= is 1). */
     expect("null-below-unsigned-top.eml", 0, 1, NULL);
     expect("null-below-unsigned-top.eml", 1, 1, NULL);
-    expect("null-below-signed.eml", 0, 0, "PERMERROR: Message-Instance m=2 has a null recipe");
-    expect("null-below-signed.eml", 1, 0, "PERMERROR: Message-Instance m=2 has a null recipe");
+    expect("null-below-signed.eml", 0, 0, NULL_REFUSAL);
+    expect("null-below-signed.eml", 1, 0, NULL_REFUSAL);
 
     /* A DKIM2-Signature naming m=2 that cannot be keyed is a PERMERROR,
-       so these are refused with or without the option. One with a usable
-       i= and m= (fake-cover-unparseable: "m=2; i=2; garbage") counts as
-       covering m=2, whose null is then reported first (E2: Message-Instance
-       content before signature content). */
+       so these are refused with or without the option, one with a usable
+       i= and m= (fake-cover-unparseable: "m=2; i=2; garbage") included. */
     {
         static const char *fake[] = {
             "fake-cover-no-i.eml", "fake-cover-i0.eml", "fake-cover-i-abc.eml",
-            "fake-cover-m-rewritten.eml", NULL };
+            "fake-cover-m-rewritten.eml", "fake-cover-unparseable.eml", NULL };
         for (int k = 0; fake[k]; k++) {
             expect(fake[k], 0, 0, "result=permerror (PERMERROR: DKIM2-Signature");
             expect(fake[k], 1, 0, "result=permerror (PERMERROR: DKIM2-Signature");
             expect_digest_only(fake[k], 1, 0);
         }
-        expect("fake-cover-unparseable.eml", 0, 0, "PERMERROR: Message-Instance m=2 has a null recipe");
-        expect("fake-cover-unparseable.eml", 1, 0, "PERMERROR: Message-Instance m=2 has a null recipe");
-        expect_digest_only("fake-cover-unparseable.eml", 1, 0);
     }
 
     expect_digest_only("valid-chain.eml", 0, 1);

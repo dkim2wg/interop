@@ -325,14 +325,32 @@ static void base_signed(msg_t *m, const char *from) {
     add_sig(m, 1, 1, "example.com", "<a@example.com>", "<list@lists.example.org>", NULL);
 }
 
-/* base_signed, then a reviser's m=2 with this Recipe and i=2 by example.org. */
+/* recipe (a JSON object) with a header Recipe added that puts back the
+   From "a@example.com"; malloc'd. */
+static char *with_from_recipe(const char *recipe) {
+    static const char add[] = "{\"h\":{\"from\":[{\"d\":[\"a@example.com\"]}]},";
+    size_t n = strlen(recipe) + sizeof add;
+    char *o = malloc(n);
+    snprintf(o, n, "%s%s", add, recipe + 1);
+    return o;
+}
+
+/* base_signed, then a reviser's m=2 with this Recipe and i=2 by example.org.
+   A Body Recipe without a header Recipe gets the list's From and its Recipe
+   (-11 §11.2); any other Recipe is used as given. */
 static dkim2_verify_result_t recipe_at_m2(const char *recipe) {
     msg_t m;
+    char *own = NULL;
     base_signed(&m, "a@example.com");
+    if (strncmp(recipe, "{\"b\":[", 6) == 0 && !strstr(recipe, "\"h\":")) {
+        msg_set(&m, "From", "list@lists.example.org");
+        recipe = own = with_from_recipe(recipe);
+    }
     add_mi(&m, recipe);
     add_sig(&m, 2, 2, "example.org", "<list-bounces@lists.example.org>", "<r@dest.example>", NULL);
     dkim2_verify_result_t r = verify(&m);
     msg_free(&m);
+    free(own);
     return r;
 }
 
