@@ -105,10 +105,11 @@ subtest how => sub {
     like(text($mi), qr/\Q$_\E/, "MI figure says '$_'") for '[EXTERNAL]', 'm=1', 'm=2', 'r=';
 
     my $changes = text(section_by_id($h, 'changes') // '');
-    like($changes, qr/\QA hop that makes significant changes becomes the message\E\x{2019}\Qs author, and must put its own From on it.\E/,
+    like($changes, qr/\QA hop that changes the body must put its own From on the message,\E/,
         'From rule in #changes');
-    like($changes, qr/\Q(Proposed for the next draft; not yet in the specification.)\E/,
-        'From rule marked as a proposal');
+    unlike($changes, qr/Proposed for the next draft/, 'From rule is the specification\'s');
+    like($changes, qr/reports that message as localpass, not pass\. Every other receiver reports a permerror\./,
+        'null recipe: localpass by arrangement, permerror elsewhere');
 
     like(text(section_by_id($h, 'envelope') // ''), qr/previous hop/,
         '#envelope: control messages go back to the previous hop');
