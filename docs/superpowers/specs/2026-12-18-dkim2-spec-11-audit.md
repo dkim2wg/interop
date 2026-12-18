@@ -113,12 +113,13 @@ E. Editorial, no code: MUAs are no longer listed as Verifiers; "header field"
 
 ## Companion drafts
 
-F. authres. §14.1: "one of six states as defined in [AUTHRESULTS]", and
-   "LOCALPASS does not occur in [RFC8601]; it has been added in
-   [AUTHRESULTS]". The citation is still authres-02, which defines five and
-   has no localpass. ../spec has no newer authres. authres-03 has to add the
-   `localpass` result (and IANA registration) before the reference is true.
-   debug-header's `verify=` list needs the sixth state too.
+F. authres and debug-header. §14.1 has "one of six states as defined in
+   [AUTHRESULTS]" and still cites authres-02, which has five.
+   draft-gondwana-dkim2-authres-03 and draft-gondwana-dkim2-debug-header-04
+   (../spec 337da23, 2026-12-18) add `localpass`: `dkim2=localpass` in A-R,
+   `verify=localpass (Message-Instance m=2 has a null recipe)` in
+   X-DKIM2-Info. header.d is given for pass and localpass only; the reason
+   property is omitted for pass, localpass and none.
 
 G. DKIMKEYS -04.
    - k=nistp384 (item A). ABNF key-k-tag-type gains it.
@@ -154,3 +155,17 @@ guides: LOCALPASS, the From rule, P-384 keys).
    or PERMERROR); or refuse to sign. Library level: Signer/Gate refuses to
    sign a non-null Body Recipe at m > 1 without a From Recipe.
 4. authres-03 / debug-header-04 (F): add `localpass`.
+
+## Decisions (Bron, 2026-12-18)
+1. Null Recipe (B): the Verifier always reports `localpass`; there is no
+   Verifier option. Whether a hop signs on top of a localpass is that
+   environment's configuration, as a set of domains allowed to set Null
+   Recipes: Gate `AcceptLocalPass => [domains]`, `--accept-localpass D` in
+   dkim2-milter and dkim2sign, `accept_localpass: [domains]` in the
+   DKIM2Sign handler. The domain that set a Null Recipe is the d= of the
+   lowest i= signature whose m= reaches the instance; the match is exact.
+   An upstream localpass with a null from any other domain is refused as
+   upstream-chain. dkim2verify exits 1 for localpass unless every null is
+   from a domain given with --accept-localpass.
+4. Published by Bron (item F).
+2, 3. Open.
