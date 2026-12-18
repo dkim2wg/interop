@@ -206,6 +206,8 @@ func Authenticate(raw []byte, fetcher KeyFetcher, opts ...VerifyOptions) (*AuthR
 	if len(opts) > 0 {
 		vopts = opts[0]
 	}
+	// A DSN handler has no Null Recipe policy of its own (§14.2).
+	vopts.AcceptAnyLocalPass = true
 
 	// The DSN itself, from the bytes as they arrived.
 	dsnOpts := vopts

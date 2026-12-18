@@ -173,6 +173,14 @@ func revise07(t *testing.T, in []byte, mutate func([]Header) []Header, newBody s
 	return b.Bytes()
 }
 
+// listFrom07 puts the list's own address in From, as a hop that changes the
+// body must (§11.2); and07 applies two mutations in turn.
+var listFrom07 = setHeader("From", "List <list@lists.example.org>")
+
+func and07(f, g func([]Header) []Header) func([]Header) []Header {
+	return func(hs []Header) []Header { return g(f(hs)) }
+}
+
 func setHeader(name, value string) func([]Header) []Header {
 	return func(hs []Header) []Header {
 		for i, h := range hs {
@@ -223,7 +231,7 @@ func TestSpec07U1UTF8HeaderIsDStep(t *testing.T) {
 func TestSpec07U2NonUTF8BodyIsUStep(t *testing.T) {
 	in := []byte("From: A <a@example.com>\r\nSubject: s\r\n\r\ncaf\xe9\r\nnaïve\r\n")
 	hop1 := must07(t, in, "example.com", "a@example.com", []string{"list@lists.example.org"}, "")
-	rev := revise07(t, hop1, nil, "x\r\ny\r\n", "")
+	rev := revise07(t, hop1, listFrom07, "x\r\ny\r\n", "")
 	got := recipeOf(t, rev, 2)
 	if !strings.Contains(got, `{"u":["Y2Fm6Q=="]}`) || !strings.Contains(got, `{"d":["naïve"]}`) {
 		t.Fatalf("recipe %s, want {\"u\":[\"Y2Fm6Q==\"]} then {\"d\":[\"naïve\"]}", got)
@@ -309,7 +317,7 @@ func TestSpec07F1DonotmodifyIgnored(t *testing.T) {
 	if !strings.Contains(string(hop1), "f=donotmodify,donotexplode;") {
 		t.Fatalf("flags not emitted:\n%s", hop1)
 	}
-	rev := revise07(t, hop1, setHeader("Subject", "[list] hello"), "body line\r\nfooter\r\n", "")
+	rev := revise07(t, hop1, and07(setHeader("Subject", "[list] hello"), listFrom07), "body line\r\nfooter\r\n", "")
 	hop2 := must07(t, rev, "example.org", "list@lists.example.org", []string{"a@example.net", "b@example.net"}, "")
 	wantPass07(t, hop2)
 }

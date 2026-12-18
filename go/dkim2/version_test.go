@@ -8,19 +8,22 @@ import (
 	"testing"
 )
 
-// The code targets draft-ietf-dkim-dkim2-spec-09 (contract E7; section
-// numbers did not move from -08): no pointer into an older draft may
+// The code targets draft-ietf-dkim-dkim2-spec-11 (-09's sections 3.4 to 3.8
+// are 3.5 to 3.9): no pointer into an older draft may
 // remain, in the library, its tests or the commands, and "Validly Signed"
 // is now "Fully Verified".  History notes that name the draft that made a
-// change ("spec-05 §4 narrowed ...") are not pointers; the -07 and -08 ones
-// are named below, each with the reason it stays, and so is any line that
-// cites an -08 contract item ("contract D10"), which says what -08 changed.
+// change ("spec-05 §4 narrowed ...") are not pointers; the -07, -08 and -09
+// ones are named below, each with the reason it stays, and so is any line that
+// cites an -08 contract item ("contract D10"), which says what -08 changed,
+// or a -09 one ("contract E3.1").
 // reDraft07 is a mention of draft -07 ("-07", "spec-07"), not a date's month;
-// reDraft08 the same for -08.
+// reDraft08 and reDraft09 the same for -08 and -09.
 var (
 	reDraft07   = regexp.MustCompile(`(^|[^0-9])-07([^0-9]|$)`)
 	reDraft08   = regexp.MustCompile(`(^|[^0-9])-08([^0-9]|$)`)
+	reDraft09   = regexp.MustCompile(`(^|[^0-9])-09([^0-9]|$)`)
 	reContractD = regexp.MustCompile(`contract D[0-9]`)
+	reContractE = regexp.MustCompile(`contract E[0-9]`)
 )
 
 func TestNoStaleSpecVersion(t *testing.T) {
@@ -58,7 +61,15 @@ func TestNoStaleSpecVersion(t *testing.T) {
 			"// local limit: -08 dropped \"more selectors than allowed\", and every item",
 		},
 		"turscar_test.go": {
-			"// -09 and apply directly; the vectors -08 reversed are listed in",
+			"// -11 and apply directly; the vectors -08 reversed are listed in",
+		},
+		"spec09_test.go": {
+			// The suite written for the -09 contract (E1-E6), named for it.
+			"// Tests for draft-ietf-dkim-dkim2-spec-09, item by item of the contract",
+			"// (docs/superpowers/specs/2026-11-03-dkim2-spec-09-design.md, E1-E6).",
+		},
+		"spec09_signer_test.go": {
+			"// Contract E3.4, revised (docs/superpowers/specs/2026-11-03-dkim2-spec-09-design.md):",
 		},
 	}
 	for _, f := range files {
@@ -67,7 +78,7 @@ func TestNoStaleSpecVersion(t *testing.T) {
 		}
 		b, _ := os.ReadFile(f)
 		for _, tok := range []string{"draft-01", "draft-02", "draft-03", "draft-06", "spec-06",
-			"draft-07", "draft-08", "Validly Signed"} {
+			"draft-07", "draft-08", "draft-09", "Validly Signed"} {
 			if strings.Contains(string(b), tok) {
 				t.Errorf("%s contains stale %q", f, tok)
 			}
@@ -80,6 +91,8 @@ func TestNoStaleSpecVersion(t *testing.T) {
 				old = "-07"
 			case reDraft08.MatchString(line) && !reContractD.MatchString(line):
 				old = "-08"
+			case reDraft09.MatchString(line) && !reContractE.MatchString(line):
+				old = "-09"
 			default:
 				continue
 			}

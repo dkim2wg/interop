@@ -30,7 +30,8 @@ var bytesTestOriginal = []byte("From: sender@test1.dkim2.com\r\n" +
 	"bye\r\n")
 
 // twoHopWithRecipe signs original as test1 (m=1), then plays a second hop
-// that replaces the Subject value and body line 2 with newSubject/newLine2,
+// that replaces the Subject value and body line 2 with newSubject/newLine2
+// and puts its own address in From (§11.2),
 // carries recipe on its m=2 Message-Instance, and signs as test2. recipe nil
 // means "compute it with ComputeDiff". Returns hop1 and hop2.
 func twoHopWithRecipe(t *testing.T, original []byte, newSubject, newLine2 string, recipe *Recipe) (hop1, hop2 []byte) {
@@ -50,6 +51,9 @@ func twoHopWithRecipe(t *testing.T, original []byte, newSubject, newLine2 string
 	for i, h := range after {
 		if lowerName(h.Name) == "subject" {
 			after[i] = Header{Name: h.Name, Value: newSubject, Raw: h.Name + ": " + newSubject + "\r\n"}
+		}
+		if lowerName(h.Name) == "from" {
+			after[i] = Header{Name: h.Name, Value: "user@test2.dkim2.com", Raw: h.Name + ": user@test2.dkim2.com\r\n"}
 		}
 	}
 	lines := splitLines(beforeBody.Bytes())

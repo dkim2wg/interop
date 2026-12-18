@@ -17,10 +17,13 @@ func main() {
 	ignoreTS := flag.Bool("ignore-timestamps", false, "Disable the §14.3 timestamp (14-day/1-day future) check")
 	flag.Bool("full-chain", false, "Accepted for compatibility; full-chain validation is the default")
 	undoWalk := flag.Bool("undo-walk", false, "Check the lower Message-Instances by rebuilding each previous message (the reference walk) instead of the planned walk")
+	var acceptLocalPass stringList
+	flag.Var(&acceptLocalPass, "accept-localpass",
+		"accept a Null Recipe set by this domain: localpass, exit 0; set by any other domain it is a PERMERROR (§14.2; repeatable)")
 	flag.Parse()
 
 	if *dnsFile == "" {
-		fmt.Fprintln(os.Stderr, "usage: dkim2verify -dns DNS.json [-ignore-timestamps] [-undo-walk] [-mail-from ADDR] [-rcpt-to ADDR,...] < message")
+		fmt.Fprintln(os.Stderr, "usage: dkim2verify -dns DNS.json [-ignore-timestamps] [-undo-walk] [-accept-localpass DOMAIN] [-mail-from ADDR] [-rcpt-to ADDR,...] < message")
 		flag.PrintDefaults()
 		os.Exit(1)
 	}
@@ -31,7 +34,8 @@ func main() {
 			rcptTo = append(rcptTo, r)
 		}
 	}
-	opt := dkim2.VerifyOptions{MailFrom: *mailFrom, RcptTo: rcptTo, SkipTimestampCheck: *ignoreTS, UndoWalk: *undoWalk}
+	opt := dkim2.VerifyOptions{MailFrom: *mailFrom, RcptTo: rcptTo, SkipTimestampCheck: *ignoreTS, UndoWalk: *undoWalk,
+		AcceptLocalPass: acceptLocalPass}
 
 	fetcher := &dkim2.JSONKeyFetcher{Path: *dnsFile}
 	results, err := dkim2.VerifyFull(os.Stdin, fetcher, opt)
@@ -61,9 +65,18 @@ func main() {
 		}
 	}
 
-	if allPass {
-		fmt.Fprintln(os.Stdout, "PASS: all signatures verified")
-	} else {
+	if !allPass {
 		os.Exit(1)
 	}
+	if state, detail := dkim2.Outcome(results, nil); state == "localpass" {
+		fmt.Fprintf(os.Stdout, "localpass (%s)\n", detail)
+		return
+	}
+	fmt.Fprintln(os.Stdout, "PASS: all signatures verified")
 }
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }

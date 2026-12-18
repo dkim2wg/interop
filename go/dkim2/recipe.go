@@ -457,7 +457,7 @@ func parseRecipe(data []byte) (*Recipe, error) {
 		if len(h) == 0 {
 			return nil, malformedRecipe(`"h" names no header field`)
 		}
-		// Each key is a header field name (-09 §5): ftext, so no WSP.
+		// Each key is a header field name (§5): ftext, so no WSP.
 		// "subject " is not a name, and name matching that drops WSP
 		// before a colon would take it for Subject where a stricter
 		// verifier does not: it is malformed, so that every verifier

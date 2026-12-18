@@ -107,7 +107,7 @@ type SignOptions struct {
 	// (nil = real DNS); SkipTimestampCheck relaxes the §14.3 timestamp check.
 	Fetcher            KeyFetcher
 	SkipTimestampCheck bool
-	// Policy, if set, supplies Domain Policy Records (§3.8) for the gate's
+	// Policy, if set, supplies Domain Policy Records (§3.9) for the gate's
 	// verification of the upstream chain, as VerifyOptions.Policy does for
 	// Verify. nil = the Fetcher when it is a PolicyFetcher (dns.json), else
 	// DNS. The signer's own From check never looks a policy up.
@@ -120,10 +120,15 @@ type SignOptions struct {
 	// AllowNullBodyRecipe does nothing.
 	//
 	// Deprecated: Sign always signs over this hop's own unsigned
-	// Message-Instances with a null body Recipe ("b": null), and always
-	// refuses a null that arrived already signed, which fails upstream
-	// verification (contract E2).  Setting it true logs a warning once.
+	// Message-Instances with a null body Recipe ("b": null); a null that
+	// arrived already signed is AcceptLocalPass's.  Setting it true logs a
+	// warning once.
 	AllowNullBodyRecipe bool
+	// AcceptLocalPass lists the domains whose Null Recipes Sign signs over
+	// (§13.1, §14.2): the gate verifies the upstream chain with it as
+	// VerifyOptions.AcceptLocalPass, and refuses a signed Null Recipe set
+	// by any other domain.
+	AcceptLocalPass []string
 	// SkipUpstreamCheck turns the gate off entirely (the caller built the
 	// chain itself).
 	SkipUpstreamCheck bool
@@ -143,19 +148,31 @@ type VerifyResult struct {
 	Domain   string
 	Error    error // nil = pass
 
-	// FullyVerified is set, on every result, exactly when the whole
-	// verification passed, except with HeadersOnly.  It is not reported in
-	// A-R.
-	//
-	// Deprecated: a null body Recipe is now a PERMERROR (§13, contract E2),
-	// so a pass is Fully Verified; test for a pass instead.
+	// FullyVerified is set, on every result, exactly when the message is a
+	// Fully Verified DKIM2 Message (§13): the whole verification passed and
+	// NullRecipes is empty.  Never set with HeadersOnly.
 	FullyVerified bool
+
+	// NullRecipes is set, on every result, when the whole verification
+	// passed and the verifier accepts every signed Null Recipe (§14.2): the
+	// Null Recipes a signature covers, by ascending m=.  Not empty is the
+	// state localpass (§14.1), which is not a pass; Error is nil all the
+	// same (see Outcome).
+	NullRecipes []NullRecipe
 
 	// section is the §14 section Error ranks in (contract C9), when its
 	// text alone does not say: a Recipe that does not fit the message is
 	// found by the §14.7 chain walk and ranks there, though its string is
 	// §14.2's.  0: rank by the text (c9Section).
 	section int
+}
+
+// NullRecipe is a Message-Instance holding a Null Recipe ("b": null) that a
+// signature covers.  Domain set it: the d= of the lowest i= signature whose
+// m= is at or above Instance.
+type NullRecipe struct {
+	Instance int
+	Domain   string
 }
 
 // VerifyOptions carries optional envelope values for the §14.4 exact-match check.
@@ -191,10 +208,32 @@ type VerifyOptions struct {
 	NoKeyPrefetch bool
 
 	// Policy is where the §14.8 check looks up a From domain's Domain
-	// Policy Record (§3.8) when d= is a subdomain of it.  nil: the
+	// Policy Record (§3.9) when d= is a subdomain of it.  nil: the
 	// KeyFetcher, when it is a PolicyFetcher too (JSONKeyFetcher,
 	// NetKeyFetcher), else real DNS.
 	Policy PolicyFetcher
+
+	// AcceptLocalPass lists the domains whose Null Recipes this receiver
+	// accepts (§14.2), matched exactly: ASCII case and one trailing dot
+	// ignored, no subdomains.  A message that otherwise passes is localpass
+	// when every signed Null Recipe was set by a listed domain, and a
+	// PERMERROR (NullRecipeError) when one was not.
+	AcceptLocalPass []string
+	// AcceptAnyLocalPass accepts a Null Recipe set by any domain: for a
+	// report tool or DSN handling, which have no policy of their own.
+	AcceptAnyLocalPass bool
+}
+
+// NullRecipeError is the §14.2 PERMERROR for a message that otherwise
+// passes and has a signed Null Recipe set by a domain the verifier does not
+// accept: the lowest such m=, and that domain.
+type NullRecipeError struct {
+	Instance int
+	Domain   string
+}
+
+func (e *NullRecipeError) Error() string {
+	return fmt.Sprintf("PERMERROR: Message-Instance m=%d has a null recipe", e.Instance)
 }
 
 // ErrNone is returned by Verify and VerifyFull for a message with no DKIM2
@@ -329,11 +368,11 @@ func validSequenceTag(raw string) bool {
 
 // KnownSigAlg reports whether alg is a signature algorithm this verifier
 // implements (§3, §10.9).  Algorithm names are tag values, so they are
-// case significant: "RSA-SHA256" is not "rsa-sha256".  mldsa44 (§3.4)
+// case significant: "RSA-SHA256" is not "rsa-sha256".  mldsa44 (§3.5)
 // is deferred (contract D8: Go keeps ML-DSA internal), so it, like the old
 // mldsa44-ed25519-sha512 composite, is an unknown algorithm.
 func KnownSigAlg(alg string) bool {
-	return alg == "rsa-sha256" || alg == "ed25519-sha256"
+	return alg == "rsa-sha256" || alg == "ed25519-sha256" || alg == "nistp384-sha384"
 }
 
 // validToken: 1*(ALPHA / DIGIT / "_" / "-"), an algorithm or hash name
@@ -351,7 +390,7 @@ func validToken(s string) bool {
 	return true
 }
 
-// validSelector: validToken labels joined by "." (§3.6 selector = Domain).
+// validSelector: validToken labels joined by "." (§3.7 selector = Domain).
 func validSelector(s string) bool {
 	for _, label := range strings.Split(s, ".") {
 		if !validToken(label) {

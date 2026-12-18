@@ -3,13 +3,17 @@ package dkim2
 import (
 	"context"
 	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"strings"
@@ -18,7 +22,7 @@ import (
 // KeyFetcher fetches DKIM2 public keys by selector and domain.
 type KeyFetcher interface {
 	// FetchPublicKey returns the public key, algorithm string, and error.
-	// algorithm is "rsa-sha256" or "ed25519-sha256".
+	// algorithm is "rsa-sha256", "ed25519-sha256" or "nistp384-sha384".
 	FetchPublicKey(selector, domain string) (crypto.PublicKey, string, error)
 }
 
@@ -59,7 +63,7 @@ func (f *JSONKeyFetcher) FetchPublicKey(selector, domain string) (crypto.PublicK
 
 // FetchPolicy returns the TXT records dns.json holds at _domainkey.<domain>
 // (the "_domainkey" entry under domain): the Domain Policy Record source
-// (§3.8) for a dns.json key source.  No entry is no records.
+// (§3.9) for a dns.json key source.  No entry is no records.
 func (f *JSONKeyFetcher) FetchPolicy(domain string) ([]string, error) {
 	data, err := os.ReadFile(f.Path)
 	if err != nil {
@@ -93,7 +97,8 @@ var (
 	ErrKeyAlgorithmMismatch = errors.New("algorithm mismatch")
 	// ErrKeyMalformed: p= is base64 but not a key of its type -- an
 	// Ed25519 key that is not exactly 32 octets, an RSA p= that does not
-	// parse (§3.2, §14.5; contract D7).
+	// parse, a nistp384 p= that is not a 97-octet uncompressed point on
+	// the curve (§3.2, §14.5; contract D7).
 	ErrKeyMalformed = errors.New("is malformed")
 	// ErrKeyTooShort: an RSA key under 1024 bits (§3.2, §14.6; contract E5).
 	ErrKeyTooShort = errors.New("too short")
@@ -113,7 +118,7 @@ func keyRecordProblem(err error) string {
 // Each RR is its list of character-strings, concatenated with nothing between
 // them (DKIMKEYS §3.4.2.2).  A record whose first tag is v= with a value
 // other than DKIM1 is someone else's (an SPF record, say) and is discarded
-// before counting (§3.7, contract E4); a record with no v=, or one that does
+// before counting (§3.8, contract E4); a record with no v=, or one that does
 // not parse, is kept.  More than one record left is an error.  An empty
 // RRset keeps the "no record" behaviour of an absent key.
 func keyFromTXTRecords(all [][]string, name string) (crypto.PublicKey, string, error) {
@@ -176,7 +181,7 @@ func parseKeyTags(txt string) (map[string]string, error) {
 
 // firstTagV reports whether a TXT record's first tag is v= (WSP allowed
 // before it and around the "="; the name is case sensitive) and, if so, its
-// value with WSP trimmed: the test §3.7 and §3.8 (contract E3.2, E4) use to
+// value with WSP trimmed: the test §3.8 and §3.9 (contract E3.2, E4) use to
 // tell DKIM records from the other TXT records at a name.  Linear time.
 func firstTagV(txt string) (bool, string) {
 	s := strings.TrimLeftFunc(txt, isKeyWSP)
@@ -199,8 +204,9 @@ func firstTagV(txt string) (bool, string) {
 // Tag names are case sensitive; a value outside the tag-value grammar, a
 // repeated tag, a v= that is not first or not exactly DKIM1, or a
 // missing or non-base64 p= is a syntax error; an empty p= is revoked; a k=
-// other than rsa or ed25519 is an algorithm mismatch; a base64 p= that is
-// not a key of its type (Ed25519 not 32 octets) is malformed, and an RSA
+// other than rsa, ed25519 or nistp384 is an algorithm mismatch; a base64 p=
+// that is not a key of its type (Ed25519 not 32 octets, nistp384 not an
+// uncompressed point on the curve) is malformed, and an RSA
 // key under 1024 bits is too short.  Unknown
 // and retired tags (h=, n=, s=, t=) are ignored.
 func parseDKIM1TXT(txt string) (crypto.PublicKey, string, error) {
@@ -227,7 +233,7 @@ func parseDKIM1TXT(txt string) (crypto.PublicKey, string, error) {
 	if !ok {
 		keyType = "rsa"
 	}
-	if keyType != "rsa" && keyType != "ed25519" {
+	if keyType != "rsa" && keyType != "ed25519" && keyType != "nistp384" {
 		return nil, "", fmt.Errorf("%w: unsupported key type k=%s", ErrKeyAlgorithmMismatch, keyType)
 	}
 
@@ -247,6 +253,13 @@ func parseDKIM1TXT(txt string) (crypto.PublicKey, string, error) {
 			return nil, "", fmt.Errorf("%w: an Ed25519 key is 32 octets, p= has %d", ErrKeyMalformed, len(pubBytes))
 		}
 		return ed25519.PublicKey(pubBytes), "ed25519-sha256", nil
+	case "nistp384":
+		// The 97-octet uncompressed point 0x04 || x || y, on the curve.
+		if _, err := ecdh.P384().NewPublicKey(pubBytes); err != nil || len(pubBytes) != 97 {
+			return nil, "", fmt.Errorf("%w: p= is not an uncompressed P-384 point", ErrKeyMalformed)
+		}
+		return &ecdsa.PublicKey{Curve: elliptic.P384(),
+			X: new(big.Int).SetBytes(pubBytes[1:49]), Y: new(big.Int).SetBytes(pubBytes[49:])}, "nistp384-sha384", nil
 	default: // rsa
 		var rsaKey *rsa.PublicKey
 		if key, err := x509.ParsePKIXPublicKey(pubBytes); err == nil {
@@ -295,7 +308,7 @@ func (f *NetKeyFetcher) FetchPublicKey(selector, domain string) (crypto.PublicKe
 	return keyFromLookup(fqdn, txts, err)
 }
 
-// FetchPolicy looks up the TXT records at _domainkey.<domain> (§3.8):
+// FetchPolicy looks up the TXT records at _domainkey.<domain> (§3.9):
 // NXDOMAIN or no TXT record is no records; any other failure is an error,
 // a temporary failure (TEMPERROR).
 func (f *NetKeyFetcher) FetchPolicy(domain string) ([]string, error) {
