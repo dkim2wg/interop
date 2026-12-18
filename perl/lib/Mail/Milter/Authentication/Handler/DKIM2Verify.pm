@@ -216,10 +216,15 @@ sub eom_callback {
             $header->add_child( Mail::AuthenticationResults::Header::Comment->new()->safe_set_value( $details ) );
         }
 
-        # Add domain info from the highest-i signature
-        if ( my $sig = $verifier->top_signature ) {
-            $header->add_child( Mail::AuthenticationResults::Header::SubEntry->new()->set_key( 'header.d' )->safe_set_value( $sig->domain || '' ) );
-            $header->add_child( Mail::AuthenticationResults::Header::SubEntry->new()->set_key( 'header.i' )->safe_set_value( $sig->sequence ) );
+        # draft-gondwana-dkim2-authres-03 section 4: header.d is the
+        # Originator's Signing Domain (the i=1 signature's d=), header.i the
+        # i= of the signature a failure is attributed to.
+        my $origin = $verifier->chain->signature(1);
+        if ( $origin && length( $origin->domain // '' ) ) {
+            $header->add_child( Mail::AuthenticationResults::Header::SubEntry->new()->set_key( 'header.d' )->safe_set_value( $origin->domain ) );
+        }
+        if ( defined( my $failed = $verifier->failure_sequence ) ) {
+            $header->add_child( Mail::AuthenticationResults::Header::SubEntry->new()->set_key( 'header.i' )->safe_set_value( $failed ) );
         }
 
         $self->add_auth_header( $header );

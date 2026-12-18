@@ -850,4 +850,48 @@ for my $c (
     is($v->{_auth_headers}[0]{value}, 'pass', 'envelope: check_envelope 0 does not check');
 }
 
+# --- draft-gondwana-dkim2-authres-03 section 4: header.d is the Originator's
+# d= (the i=1 signature), header.i the i= a failure is attributed to ---
+{
+    my $one = make_originator_message();
+    my $signer = Mail::DKIM2::Signer->new(
+        Domain => 'test2.dkim2.com', Selector => 'rsa1024',
+        Key => DKIM2TestKeys::private_key('test2.dkim2.com', 'rsa1024'),
+        MailFrom => 'foo@test2.dkim2.com', RcptTo => ['bar@test3.dkim2.com']);
+    (my $crlf = $one) =~ s/\r?\n/\r\n/g;
+    $signer->PRINT($crlf); $signer->CLOSE;
+    my $two = $signer->as_string . "\r\n" . $crlf;
+    # The entry as text: the stub classes of MockAuthMilter keep the parts.
+    my $ar = sub {
+        my ($raw, %o) = @_;
+        my $e = run_verify($raw, %o)->{_auth_headers}[0];
+        return join ' ', "$e->{key}=$e->{value}",
+            map { exists $_->{key} ? "$_->{key}=$_->{value}" : "($_->{value})" } @{ $e->{children} };
+    };
+
+    my $pass = $ar->($two);
+    like($pass, qr/^dkim2=pass\b/, 'authres: the two-hop message passes');
+    like($pass, qr/\bheader\.d=test1\.dkim2\.com\b/, 'authres: header.d is the i=1 d=, not the top one');
+    unlike($pass, qr/header\.i=/, 'authres: no header.i on a pass');
+
+    (my $bad2 = $two) =~ s/\A(DKIM2-Signature: i=2;.*?:rsa-sha256:\s*)([A-Za-z0-9+\/])/$1 . ($2 eq 'A' ? 'B' : 'A')/se
+        or die 'fixture';
+    my $fail = $ar->($bad2);
+    like($fail, qr/^dkim2=fail\b/, 'authres: a bad i=2 signature fails');
+    like($fail, qr/\bheader\.d=test1\.dkim2\.com\b/, 'authres: header.d still the i=1 d=');
+    like($fail, qr/\bheader\.i=2\b/, 'authres: header.i is the failing signature');
+
+    (my $body = $two) =~ s/\z/tampered\r\n/;
+    my $mi = $ar->($body);
+    like($mi, qr/Message-Instance m=1 body hash/, 'authres: a Message-Instance failure');
+    like($mi, qr/\bheader\.i=1\b/, 'authres: header.i is the signature whose m= names that instance');
+
+    my $env = $ar->($two, _envelope => [ '<mallory@example.org>', ['<bar@test3.dkim2.com>'] ]);
+    like($env, qr/\bheader\.i=2\b/, 'authres: an envelope mismatch is the top signature\'s');
+
+    my $none = $ar->("From: a\@example.org\r\nSubject: x\r\n\r\nbody\r\n");
+    like($none, qr/^dkim2=none\b/, 'authres: none');
+    unlike($none, qr/header\./, 'authres: no properties with no signature');
+}
+
 done_testing();

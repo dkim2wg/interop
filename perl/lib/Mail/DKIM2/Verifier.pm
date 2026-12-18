@@ -1115,6 +1115,26 @@ sub details {
 # -09 section 13 (contract D9): a pass for which every instance's hashes
 # were checked -- not one below a null body Recipe, whose instances' body
 # hashes cannot be, nor a HeadersOnly or InstancesOnly verification.
+# failure_sequence(): after CLOSE, the i= of the DKIM2-Signature a result
+# other than pass, localpass or none is attributed to -- header.i in
+# Authentication-Results (draft-gondwana-dkim2-authres-03 section 4.2) -- or
+# undef. The details name a signature, or an instance: then it is the
+# lowest i= signature whose m= is that instance's.
+sub failure_sequence {
+    my ($self) = @_;
+    return if ($self->{result} // 'none') =~ /\A(?:pass|localpass|none)\z/;
+    my $details = $self->{details} // return;
+    my $chain = $self->{_chain};
+    if ($details =~ /\bDKIM2-Signature i=([0-9]+)\b/) {
+        return $chain->signature($1) ? 0 + $1 : undef;
+    }
+    my ($m) = $details =~ /\bMessage-Instance m=([0-9]+)\b/ or return;
+    for my $sig ($chain->signatures) {
+        return 0 + $sig->sequence if ($sig->version // 0) == $m;
+    }
+    return;
+}
+
 # null_recipe_instance(): after CLOSE, the m= of the lowest Message-Instance
 # with a Null Recipe that a signature covers, or undef. Set whatever the
 # result: a localpass has one, and so may a fail.
@@ -1544,8 +1564,17 @@ read. New in 0.31.
 
 =head2 top_signature()
 
-The highest-C<i=> signature, or undef. Its C<domain> and C<sequence> are
-C<header.d> and C<header.i> for Authentication-Results.
+The highest-C<i=> signature, or undef.
+
+=head2 failure_sequence()
+
+After C<CLOSE>: the C<i=> of the DKIM2-Signature the result is attributed
+to, for C<header.i> in Authentication-Results
+(draft-gondwana-dkim2-authres-03 section 4.2), or undef: for C<pass>,
+C<localpass> and C<none>, and for a failure that belongs to no one
+signature. A failure reported against a Message-Instance is attributed to
+the lowest C<i=> signature whose C<m=> names it. C<header.d> is the C<d=> of
+the C<i=1> signature, C<< $verifier->chain->signature(1) >>. New in 0.38.
 
 =head2 fetch_public_key($signature, $index)
 
