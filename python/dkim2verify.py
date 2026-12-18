@@ -743,13 +743,11 @@ def verify_message_instance(mi_hdr: str, headers: list[bytes], body: bytes,
         lambda alg: compute_body_hash(body, alg), headers_only)
 
 
-def _recipe_field_errors(value: str, m_val, null_ok: bool = False) -> list[str]:
+def _recipe_field_errors(value: str, m_val) -> list[str]:
     """The §14.2 errors of a Message-Instance's r= on its own: base64 that
     does not decode ("syntax error"), JSON that does not parse or breaks the
     §5 schema ("contains invalid JSON"), a bad step ("recipe <path> is
-    invalid"), then -- unless null_ok -- a null body Recipe ("has a null
-    recipe", -09 §13, §14.2, contract E2: right after that instance's own
-    Recipe checks).  Message-independent: a Recipe that does not fit the
+    invalid").  Message-independent: a Recipe that does not fit the
     message is found where it is applied."""
     errors = []
     r_tag = _extract_tag(value, "r")
@@ -790,21 +788,15 @@ def _recipe_field_errors(value: str, m_val, null_ok: bool = False) -> list[str]:
                     errors.append(_malformed_recipe_error(m_val) if e.path is None
                                   else f"PERMERROR: Message-Instance m={m_val} "
                                        f"recipe {e.path} is invalid")
-                else:
-                    if (not null_ok and isinstance(recipes, dict)
-                            and "b" in recipes and recipes["b"] is None):
-                        errors.append(f"PERMERROR: Message-Instance m={m_val} "
-                                      f"has a null recipe")
     return errors
 
 
-def _mi_content_error(mi_hdr: str, null_ok: bool = False) -> str | None:
+def _mi_content_error(mi_hdr: str) -> str | None:
     """Contract C9 §14.2 content: the first thing wrong with one
     Message-Instance on its own, or None.  In order: its tag-list syntax
     (-09 §8, §9.3: whole-field syntax, a tag given twice in any case),
     missing tags, the hash values' base64, a duplicate hash algorithm, then
-    its Recipe, then a null body Recipe (contract E2) unless null_ok (a
-    signer's own unsigned instance).
+    its Recipe.
     Checked for every instance, whether or not the chain walk reaches it."""
     value = _get_header_value(mi_hdr)
     m_val = _extract_tag(value, "m")
@@ -835,7 +827,7 @@ def _mi_content_error(mi_hdr: str, null_ok: bool = False) -> str | None:
     # kept distinct: a bad base64 value never reaches JSON parsing (a plain
     # syntax error), while a JSON parse or schema failure is "contains
     # invalid JSON".
-    errors = _recipe_field_errors(value, m_val, null_ok)
+    errors = _recipe_field_errors(value, m_val)
     if errors:
         return errors[0]
 
@@ -1165,15 +1157,23 @@ def _sig_item_result(who: str, d_val: str, selector: str, algorithm: str,
 @dataclass
 class VerifyResult:
     ok: bool                      # True iff verification passed
-    status: str                   # 'pass', 'fail', 'permerror', 'temperror', 'none'
+    status: str                   # 'pass', 'localpass', 'fail', 'permerror',
+                                  # 'temperror', 'none'
     failing_i: int | None         # i= of the signature that failed, None on pass
     domain: str | None            # d= of the failing/passing signature
     message: str                  # one-line human-readable summary
     errors: list[str] = field(default_factory=list)  # all error detail strings
     # Deprecated (-09, contract E2): true exactly when status is 'pass',
-    # except with headers_only (no body checked on purpose).  A null body
-    # Recipe is now a PERMERROR, so a pass always checked everything.
+    # except with headers_only (no body checked on purpose).
     fully_verified: bool = False
+    # When everything else verifies (-11 §13.1): each instance with a Null
+    # Recipe that a signature covers, ascending, as (m, the d= of the
+    # signature that first covered it).  The status is 'localpass' if the
+    # verifier accepts every one of those domains, else 'permerror' (§14.2)
+    # with null_refused the lowest (m, domain) it does not accept.  ok is
+    # False for both: only a pass is Fully Verified.
+    null_recipes: list[tuple[int, str]] = field(default_factory=list)
+    null_refused: tuple[int, str] | None = None
 
 
 # -09 §14.2 (contract E1): the result for a message with no DKIM2 fields.
@@ -1275,6 +1275,8 @@ class _Options:
     walk: str = "plan"
     walk_trace: list | None = None
     policy_source: object = None
+    accept_localpass: object = ()
+    accept_any_localpass: bool = False
 
 
 @dataclass
@@ -1440,14 +1442,9 @@ def _check_headers(headers: list[bytes], o: _Options):
         return VerifyResult(ok=False, status='none', failing_i=None, domain=None,
                             message=NONE_MESSAGE, errors=[])
 
-    # -09 §14.2 content, by ascending m=.  A null body Recipe is a PERMERROR
-    # (contract E2), except, for an outbound signer (allow_unsigned_mi), in
-    # an instance no signature covers yet: this hop's own null, about to be
-    # signed over.
-    signed = max((_get_mi_from_sig(h) or 0 for h in sig_headers), default=0)
+    # -11 §14.2 content, by ascending m=.
     content = [e for e in (
-        _mi_content_error(h, o.allow_unsigned_mi
-                          and _get_version_from_mi(h) > signed)
+        _mi_content_error(h)
         for h in sorted(mi_headers, key=_get_version_from_mi)) if e]
     if content:
         return VerifyResult(ok=False, status='permerror', failing_i=None,
@@ -1535,7 +1532,67 @@ def _result(ctx: _Context, errors: list[str], o: _Options) -> VerifyResult:
     result = _make_result(errors, top_sig_i, top_domain)
     if o.headers_only:
         result.fully_verified = False
-    return result
+    nulls = null_recipe_signers(ctx.mi_headers, ctx.sig_headers) if result.ok else []
+    if not nulls:
+        return result
+    listed = {_localpass_domain(d) for d in o.accept_localpass}
+    refused = [] if o.accept_any_localpass else [
+        n for n in nulls if _localpass_domain(n[1]) not in listed]
+    if refused:
+        # -11 §14.2: a Null Recipe this receiver does not accept.
+        error = f"PERMERROR: Message-Instance m={refused[0][0]} has a null recipe"
+        return VerifyResult(
+            ok=False, status='permerror', failing_i=None, domain=None,
+            message=error, errors=[error], null_recipes=nulls,
+            null_refused=refused[0])
+    return VerifyResult(
+        ok=False, status='localpass', failing_i=None, domain=top_domain,
+        message=f"Message-Instance m={nulls[0][0]} has a null recipe",
+        errors=[], null_recipes=nulls)
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                             "abcdefghijklmnopqrstuvwxyz")
+
+
+def _accept_list(domains) -> tuple:
+    """accept_localpass as a tuple of domains.  A lone string is refused:
+    iterating it would list its characters."""
+    if isinstance(domains, (str, bytes)):
+        raise TypeError("accept_localpass must be a list of domains")
+    return tuple(domains)
+
+
+def _localpass_domain(domain: str) -> str:
+    """The form two domains are compared in for the accept list: ASCII case
+    and one trailing dot ignored.  A listed domain does not cover its
+    subdomains."""
+    domain = domain.translate(_ASCII_LOWER)
+    return domain[:-1] if domain.endswith(".") else domain
+
+
+def null_recipe_signers(mi_headers: list[str],
+                        sig_headers: list[str]) -> list[tuple[int, str]]:
+    """(m, domain) for each Message-Instance with a Null Recipe that a
+    DKIM2-Signature covers, ascending: the domain is the d= of the lowest
+    i= signature whose m= is at least that m=, the hop that answers for the
+    instance (-11 §11 picks the signature for a changed From the same
+    way)."""
+    sigs = sorted(sig_headers, key=_get_seq_from_sig)
+    out = []
+    for mi_hdr in sorted(mi_headers, key=_get_version_from_mi):
+        m = _get_version_from_mi(mi_hdr)
+        try:
+            recipes = decode_recipes(mi_hdr)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(recipes, dict) or "b" not in recipes or recipes["b"] is not None:
+            continue
+        for sig in sigs:
+            if (_get_mi_from_sig(sig) or 0) >= m:
+                out.append((m, (_extract_tag(_get_header_value(sig), "d") or "").strip()))
+                break
+    return out
 
 
 def _verify_simple(ctx: _Context, body: bytes, o: _Options) -> VerifyResult:
@@ -1716,8 +1773,7 @@ def _verify_chain(ctx: _Context, walk, o: _Options) -> VerifyResult:
     result = _result(ctx, errors, o)
     if result.ok and body_unchecked_below is not None:
         # Only an outbound signer (allow_unsigned_mi) gets here: its own
-        # unsigned null, which every verifier will report as a PERMERROR
-        # (contract E2), is signed over regardless.
+        # unsigned null is signed over, whatever a verifier makes of it.
         result.message += (f" (body not checked below m={body_unchecked_below}: "
                            f"unsigned null body Recipe)")
     return result
@@ -1755,12 +1811,15 @@ class MessageVerifier:
                  allow_unsigned_mi: bool = False,
                  walk: str = "plan",
                  walk_trace: list | None = None,
-                 policy_source=None):
+                 policy_source=None,
+                 accept_localpass=(),
+                 accept_any_localpass: bool = False):
         if walk not in ("plan", "undo"):
             raise ValueError(f"walk must be 'plan' or 'undo', not {walk!r}")
         self.o = _Options(dns_data, full_chain, verbose, skip_timestamp_check,
                           mail_from, rcpt_to, headers_only, allow_unsigned_mi,
-                          walk, walk_trace, policy_source)
+                          walk, walk_trace, policy_source,
+                          _accept_list(accept_localpass), accept_any_localpass)
         self._held_cr = False       # a CR that may be the start of a CRLF
         self._head = bytearray()    # normalised header block, until it ends
         self._result = None         # settled by the header fields alone
@@ -1888,7 +1947,9 @@ def verify_message(source: "Source", dns_data, full_chain: bool = False,
                    allow_unsigned_mi: bool = False,
                    walk: str = "plan",
                    walk_trace: list | None = None,
-                   policy_source=None) -> "VerifyResult":
+                   policy_source=None,
+                   accept_localpass=(),
+                   accept_any_localpass: bool = False) -> "VerifyResult":
     """Verify all DKIM2 signatures in a message.
 
     dns_data is a dns.json dict or a live key source (dkim2dns.LiveDNS).
@@ -1924,15 +1985,26 @@ def verify_message(source: "Source", dns_data, full_chain: bool = False,
     for none, and raising dkim2dns.DNSTempError for a temporary failure.
     The filtering, counting and parsing (contract E3.2) are done here.
 
+    accept_localpass lists the domains whose Null Recipes this receiver
+    accepts (-11 §13.1).  A message that verifies and has a Null Recipe
+    under a signature is a localpass when every domain that set one is
+    listed, else a PERMERROR naming the lowest instance whose domain is not
+    (-11 §14.2; VerifyResult.null_refused has the instance and domain).
+    accept_any_localpass accepts every domain: for a report tool or DSN
+    handling, which have no policy of their own.
+
     Returns a VerifyResult (ok=True on success).
     """
+    accept_localpass = _accept_list(accept_localpass)
     o = _Options(dns_data, full_chain, verbose, skip_timestamp_check,
                  mail_from, rcpt_to, headers_only, allow_unsigned_mi,
-                 walk, walk_trace, policy_source)
+                 walk, walk_trace, policy_source,
+                 accept_localpass, accept_any_localpass)
     if full_chain and not headers_only and walk == "plan":
         v = MessageVerifier(dns_data, full_chain, verbose, skip_timestamp_check,
                             mail_from, rcpt_to, headers_only, allow_unsigned_mi,
-                            walk, walk_trace, policy_source)
+                            walk, walk_trace, policy_source,
+                            accept_localpass, accept_any_localpass)
         for chunk in _chunks(source):
             v.feed(chunk)
         return v.close()
@@ -1973,6 +2045,13 @@ def main():
     parser.add_argument("--ignore-timestamps", "--skip-timestamp-check",
                         dest="skip_timestamp_check", action="store_true",
                         help="Disable the §14.3 timestamp (14-day/future) check")
+    parser.add_argument("--accept-localpass", action="append", default=[],
+                        metavar="DOMAIN",
+                        help="accept a Null Recipe set by this d= "
+                             "(repeatable).  A message that verifies and has "
+                             "Null Recipes is a localpass (exit 0) when every "
+                             "one was set by a listed d=, else a PERMERROR "
+                             "(-11 §13.1, §14.2)")
     parser.add_argument("--mail-from",
                         help="Envelope MAIL FROM to check against the top "
                              "signature's mf= tag")
@@ -2000,9 +2079,10 @@ def main():
                             verbose=args.verbose,
                             skip_timestamp_check=args.skip_timestamp_check,
                             mail_from=args.mail_from,
-                            rcpt_to=args.rcpt_to)
+                            rcpt_to=args.rcpt_to,
+                            accept_localpass=args.accept_localpass)
 
-    if args.verbose or not result.ok:
+    if args.verbose or (not result.ok and result.status != "localpass"):
         headers, _ = parse_message(raw)
         sig_headers = extract_sig_headers(headers)
         mi_headers = extract_mi_headers(headers)
@@ -2025,6 +2105,9 @@ def main():
     if result.status == "none":
         print(result.message)
         sys.exit(1)
+    if result.status == "localpass":
+        print(f"localpass ({result.message})")
+        sys.exit(0)
     if not result.ok:
         print("")
         if result.errors:

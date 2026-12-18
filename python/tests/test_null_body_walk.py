@@ -4,9 +4,10 @@ A null body Recipe means the previous *body* cannot be recreated; header
 Recipes are mandatory, so the header history below the null is still undone
 and checked (header hash only -- the body hash is not checked below it).
 
-Since -09 (contract E2) a null body Recipe is a PERMERROR for every
-verifier, so the walk past one only decides anything for a signer checking
-its own, still unsigned, null (outbound mode).
+A message that verifies and has a Null Recipe under a signature is a
+localpass when the verifier accepts the domain that set it (-11 §13.1). The
+header history below the null still has to check out: a fault there is
+reported as for any other message.
 """
 import json
 import re
@@ -22,7 +23,9 @@ sys.path.insert(0, HERE)
 from util_fixtures import bnv  # noqa: E402  (From Authentic for test1)
 
 
-NULL2 = "PERMERROR: Message-Instance m=2 has a null recipe"
+NULL2 = "Message-Instance m=2 has a null recipe"
+# The domain that sets the m=2 Null Recipe in these fixtures.
+ACCEPT = {"accept_localpass": ["test2.dkim2.com"]}
 
 
 def _verify(msg, **kw):
@@ -32,11 +35,11 @@ def _verify(msg, **kw):
                           **kw)
 
 
-def _outbound(msg, keep_i):
+def _outbound(msg, keep_i, **kw):
     """The message as a signer about to sign it sees it, had the hops above
     i=keep_i not signed yet: every DKIM2-Signature above keep_i removed,
     verified in outbound mode (allow_unsigned_mi), where an unsigned null is
-    this host's own and the walk goes on past it (-09, contract E2)."""
+    this host's own."""
     head, sep, body = msg.partition(b"\r\n\r\n")
     fields, cur = [], b""
     for line in head.split(b"\r\n"):
@@ -54,26 +57,31 @@ def _outbound(msg, keep_i):
         i = re.search(rb"[;\s]i=(\d+)", f.replace(b"\r\n", b"")).group(1)
         return int(i) > keep_i
     kept = [f for f in fields if not drop(f)]
-    return _verify(b"\r\n".join(kept) + sep + body, allow_unsigned_mi=True)
+    return _verify(b"\r\n".join(kept) + sep + body, allow_unsigned_mi=True,
+                   **kw)
 
 
-# -09 (contract E2): a signed null body Recipe is a PERMERROR naming its
-# instance, a §14.2 content check made before the walk, so it wins over a
-# forged history below it.
+# -11 §13.1: a signed null body Recipe from an accepted domain, on a message
+# that otherwise verifies, is a localpass naming the lowest such instance.
 
-def test_null_at_m2_over_signed_m1_is_permerror():
-    r = _verify(bnv.build_positive_null_body())
-    assert r.status == "permerror" and r.message == NULL2, r.errors
-
-
-def test_null_at_m3_over_normal_m2_is_permerror():
-    r = _verify(bnv.build_positive_null_body_over_recipe())
-    assert r.message == "PERMERROR: Message-Instance m=3 has a null recipe", r.errors
+def test_null_at_m2_over_signed_m1_is_localpass():
+    r = _verify(bnv.build_positive_null_body(), **ACCEPT)
+    assert r.status == "localpass" and r.message == NULL2, r.errors
+    assert not r.ok and not r.fully_verified
+    assert r.null_recipes == [(2, "test2.dkim2.com")], r.null_recipes
 
 
-def test_null_beats_forged_history_below():
+def test_null_at_m3_over_normal_m2_is_localpass():
+    r = _verify(bnv.build_positive_null_body_over_recipe(),
+                accept_localpass=["test3.dkim2.com"])
+    assert r.status == "localpass", r.errors
+    assert r.message == "Message-Instance m=3 has a null recipe", r.errors
+
+
+def test_forged_history_below_null_fails():
     r = _verify(bnv.build_null_body_forged_history())
-    assert r.message == NULL2, r.errors
+    assert r.status == "fail", r.errors
+    assert ("FAIL: Message-Instance m=1 header hash sha256 mismatch" in r.errors), r.errors
 
 
 # The walk past a null still matters for a signer's own unsigned null.
@@ -92,10 +100,12 @@ def test_outbound_forged_history_below_null_fails_on_m1_header_hash():
     assert not any("body hash" in e for e in r.errors), r.errors
 
 
-def test_outbound_signed_null_is_still_permerror():
+def test_outbound_signed_null_is_localpass():
     # i=2 covers the null: not this hop's own.
+    r = _outbound(bnv.build_positive_null_body(), 2, **ACCEPT)
+    assert r.status == "localpass" and r.message == NULL2, r.errors
     r = _outbound(bnv.build_positive_null_body(), 2)
-    assert r.message == NULL2, r.errors
+    assert r.message == "PERMERROR: " + NULL2, r.errors
 
 
 def _bad_header_recipe_below_null():
@@ -111,10 +121,10 @@ def _bad_header_recipe_below_null():
 
 
 def test_header_recipe_not_applying_below_null_fails():
-    assert _verify(_bad_header_recipe_below_null()).message == NULL2
+    from dkim2verify import _malformed_recipe_error
+    assert _verify(_bad_header_recipe_below_null()).message == _malformed_recipe_error(2)
     r = _outbound(_bad_header_recipe_below_null(), 1)
     assert not r.ok, r.errors
-    from dkim2verify import _malformed_recipe_error
     assert _malformed_recipe_error(2) in r.errors, r.errors
     assert not any("signature" in e.lower() and "verif" in e.lower()
                    for e in r.errors), r.errors
@@ -135,7 +145,8 @@ def _chain3_null_in_middle(forge):
 
 
 def test_null_below_ordinary_instance():
-    assert _verify(_chain3_null_in_middle(False)).message == NULL2
+    r = _verify(_chain3_null_in_middle(False), **ACCEPT)
+    assert r.status == "localpass" and r.message == NULL2, r.errors
     r = _outbound(_chain3_null_in_middle(False), 1)
     assert r.ok, r.errors
 
@@ -163,8 +174,8 @@ def test_empty_body_header_only_recipe_passes():
 
 
 def test_empty_body_hidden_to_change_fails():
-    # The forged Recipe holds a null body Recipe: inbound, that is reported.
-    assert _verify(_empty_body(True)).message == NULL2
+    r = _verify(_empty_body(True))
+    assert ("FAIL: Message-Instance m=1 header hash sha256 mismatch" in r.errors), r.errors
     r = _outbound(_empty_body(True), 1)
     assert not r.ok
     assert ("FAIL: Message-Instance m=1 header hash sha256 mismatch" in r.errors), r.errors

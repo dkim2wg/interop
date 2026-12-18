@@ -79,7 +79,7 @@ def test_e1_instances_only_is_not_none():
     assert r.status == "permerror"
 
 
-# --- E2: a null Recipe is a PERMERROR -----------------------------------------
+# --- E2: a null Recipe (-11 §13.1: a localpass from an accepted domain) --------
 
 NULL_B = b'{"b":null}'
 
@@ -91,12 +91,20 @@ def _list_null(msg=None, m_extra=None):
                 skip_upstream_check=True)
 
 
-def test_e2_signed_null_is_permerror():
-    _fails_with(_list_null(), "PERMERROR: Message-Instance m=2 has a null recipe")
+def _localpass(msg, m, **kw):
+    kw.setdefault("accept_localpass", ["example.org"])
+    r = _verify(msg, **kw)
+    assert r.status == "localpass" and not r.ok, r.errors
+    assert r.message == f"Message-Instance m={m} has a null recipe", r.message
+    return r
 
 
-def test_e2_null_at_m1_with_nothing_below_is_permerror():
-    # Nothing below m=1 could be checked anyway; still a PERMERROR.
+def test_e2_signed_null_is_localpass():
+    r = _localpass(_list_null(), 2)
+    assert r.null_recipes == [(2, "example.org")]
+
+
+def test_e2_null_at_m1_is_localpass():
     import dkim2sign
     headers, body = E.parse_message(message())
     mi = dkim2sign.build_message_instance(headers, body, version=1,
@@ -105,12 +113,14 @@ def test_e2_null_at_m1_with_nothing_below_is_permerror():
     signed = sign(raw, "example.com", "a@example.com", ["b@example.net"],
                   skip_upstream_check=True)
     assert signed.count(b"Message-Instance:") == 1
-    _fails_with(signed, "PERMERROR: Message-Instance m=1 has a null recipe")
+    _localpass(signed, 1, accept_localpass=["example.com"])
 
 
 def test_e2_lowest_null_is_named():
-    two = _list_null(_list_null())
-    _fails_with(two, "PERMERROR: Message-Instance m=2 has a null recipe")
+    two = sign(add_mi(_list_null(), recipe_json=NULL_B), "example.net",
+               "b@example.net", ["c@other.net"], skip_upstream_check=True)
+    r = _localpass(two, 2, accept_localpass=["example.org", "example.net"])
+    assert r.null_recipes == [(2, "example.org"), (3, "example.net")]
 
 
 def test_e2_lower_recipe_fault_beats_higher_null():
@@ -142,21 +152,32 @@ def test_e2_outbound_skips_unsigned_null_only():
     unsigned = add_mi(_hop1(), recipe_json=NULL_B)
     r = _verify(unsigned, allow_unsigned_mi=True)
     assert r.ok and r.fully_verified, r.errors
-    r = _verify(_list_null(), allow_unsigned_mi=True)
-    assert r.message == "PERMERROR: Message-Instance m=2 has a null recipe"
+    _localpass(_list_null(), 2, allow_unsigned_mi=True)
 
 
 def test_e2_signer_signs_over_its_own_null():
     out = sign(add_mi(_hop1(), recipe_json=NULL_B), "example.org",
                "list@lists.example.org", ["b@example.net"])
     assert out.startswith(b"DKIM2-Signature:")
-    _fails_with(out, "PERMERROR: Message-Instance m=2 has a null recipe")
+    _localpass(out, 2)
 
 
 def test_e2_signer_refuses_a_signed_null():
     import dkim2sign
     with pytest.raises(dkim2sign.SigningRefused, match="has a null recipe"):
         sign(_list_null(), "example.net", "fwd@example.net", ["c@other.net"])
+
+
+def test_signer_extends_a_localpass_from_a_listed_domain():
+    import dkim2sign
+    args = (_list_null(), "example.net", "fwd@example.net", ["c@other.net"])
+    with pytest.raises(dkim2sign.SigningRefused) as e:
+        sign(*args, accept_localpass=["sub.example.org"])
+    assert str(e.value) == ("not signing: upstream DKIM2 chain result=permerror "
+                            "PERMERROR: Message-Instance m=2 has a null recipe, "
+                            "set by example.org")
+    out = sign(*args, accept_localpass=["Example.ORG"])
+    assert _localpass(out, 2).null_recipes == [(2, "example.org")]
 
 
 def test_e2_fully_verified_is_true_exactly_for_a_pass():

@@ -586,10 +586,12 @@ def test_d9_plain_pass_is_fully_verified():
     assert _fv(bnv.build_positive_bottom_recipe()) == ("pass", True)
 
 
-def test_d9_null_body_recipe_is_now_permerror():
-    # -09 (contract E2): no longer a pass that is not fully verified.
+def test_d9_null_body_recipe_is_a_localpass():
+    # -11 §13.1 (a PERMERROR in -09, contract E2).
+    accept = {"accept_localpass": ["test2.dkim2.com"]}
+    assert _fv(bnv.build_positive_null_body(), **accept) == ("localpass", False)
+    assert _fv(bnv.build_positive_null_below(), **accept) == ("localpass", False)
     assert _fv(bnv.build_positive_null_body()) == ("permerror", False)
-    assert _fv(bnv.build_positive_null_below()) == ("permerror", False)
 
 
 def test_d9_non_pass_is_not_fully_verified():

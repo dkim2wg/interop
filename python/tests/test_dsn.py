@@ -329,6 +329,15 @@ def test_authenticate_intact_two_hop():
     assert auth["top"]["mf"] == "<user@test2.dkim2.com>", auth["top"]
 
 
+def test_authenticate_accepts_a_null_recipe_from_any_domain():
+    from util_fixtures import bnv
+    auth = dkim2dsn.authenticate(
+        _wrap_dsn_headers_only(bnv.build_positive_null_body()), DNS_DATA,
+        skip_timestamp_check=True)
+    assert auth["status"] == "localpass", auth["message"]
+    assert auth["message"] == "Message-Instance m=2 has a null recipe"
+
+
 def test_authenticate_headers_only():
     auth = dkim2dsn.authenticate(
         _wrap_dsn_headers_only(_verifiable_twohop()), DNS_DATA,
@@ -596,6 +605,7 @@ if __name__ == "__main__":
     test_propagate_null_recipe_returns_headers_only()
     test_propagate_refuses_when_undo_simply_fails()
     test_authenticate_intact_two_hop()
+    test_authenticate_accepts_a_null_recipe_from_any_domain()
     test_authenticate_headers_only()
     test_authenticate_rejects_tampered_headers()
     test_authenticate_unsigned_original_reports_none()

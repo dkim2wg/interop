@@ -249,9 +249,11 @@ def authenticate(raw: bytes, dns_data: dict,
     headers_only = parts[orig_idx].get_content_type() == "text/rfc822-headers"
     embedded = _embedded_bytes(parts[orig_idx])
 
+    # A returned message with a Null Recipe set by any domain authenticates:
+    # DSN handling has no accept list of its own.
     res = dkim2verify.verify_message(
         embedded, dns_data, headers_only=headers_only,
-        skip_timestamp_check=skip_timestamp_check)
+        skip_timestamp_check=skip_timestamp_check, accept_any_localpass=True)
 
     # The DSN itself, from the bytes as they arrived: re-serializing the
     # message we parsed could move a byte the body hash covers.
@@ -274,7 +276,8 @@ def authenticate(raw: bytes, dns_data: dict,
     # such, so a caller can relay it as the legacy bounce it is, but it is not
     # ok: anyone holding a copy of the returned message could have written it,
     # and point 1 has no d= to align.
-    ok = (res.ok and dsn_res.status == "pass" and alignment != "fail")
+    ok = (res.status in ("pass", "localpass") and dsn_res.status == "pass"
+          and alignment != "fail")
 
     return {
         "ok": ok,

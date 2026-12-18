@@ -1090,10 +1090,11 @@ class SigningRefused(Exception):
 
 
 def _verify_upstream(raw: bytes, existing_sig, dns_data: dict | None,
-                     skip_timestamp_check: bool):
+                     skip_timestamp_check: bool, accept_localpass=()):
     """The verdict on the chain already on a message, for the signer's gate:
     the verifier in outbound mode (an unsigned top Message-Instance is the
-    one we are about to cover)."""
+    one we are about to cover), accepting the Null Recipes of the domains
+    in accept_localpass."""
     import os
     # dkim2verify imports this module, so import it lazily.
     import dkim2verify
@@ -1114,7 +1115,8 @@ def _verify_upstream(raw: bytes, existing_sig, dns_data: dict | None,
                                  f"{path}: {e}")
     return dkim2verify.verify_message(
         raw, dns_data, full_chain=True,
-        skip_timestamp_check=skip_timestamp_check, allow_unsigned_mi=True)
+        skip_timestamp_check=skip_timestamp_check, allow_unsigned_mi=True,
+        accept_localpass=accept_localpass)
 
 
 def _gate_upstream(result, existing_sig,
@@ -1124,10 +1126,11 @@ def _gate_upstream(result, existing_sig,
     (allow_unsigned_mi: an unsigned top Message-Instance is the one we are
     about to cover), or None if nobody verified it.  A signature with m=k
     covers instances 1..k; an instance above every valid signature's m= with
-    a null body Recipe is this hop's own and is signed over (-09, contract
-    E2: it will PERMERROR downstream regardless, but our header changes are
-    signed).  A null some upstream signature already covers fails
-    verification and is refused like any other broken upstream chain."""
+    a null body Recipe is this hop's own and is signed over (our header
+    changes are signed).  A Null Recipe some upstream signature already
+    covers is extended only by arrangement (-11 §13.1): the verifier that
+    made `result` was given the domains this signer accepts, so a localpass
+    is signed over and its PERMERROR for an unlisted domain is refused."""
     # A top signature with nd= may only be extended by the domain it names.
     if existing_sig:
         top_sig = max(existing_sig, key=_get_seq_from_sig)
@@ -1141,10 +1144,15 @@ def _gate_upstream(result, existing_sig,
     if result is None:
         raise SigningRefused(
             "not signing: the upstream DKIM2 chain has not been verified")
+    if result.status == "localpass":
+        return
+    if result.null_refused:
+        raise SigningRefused(
+            f"not signing: upstream DKIM2 chain result={result.status} "
+            f"{result.message}, set by {result.null_refused[1]}")
     if not result.ok:
         detail = "; ".join(result.errors) or result.message
         if any(("v=" in e or "ecipe" in e or "Message-Instance" in e)
-               and not e.endswith(" has a null recipe")
                for e in result.errors) and result.status != "fail":
             raise SigningRefused(
                 f"not signing: Message-Instance chain does not undo cleanly: "
@@ -1152,12 +1160,6 @@ def _gate_upstream(result, existing_sig,
         raise SigningRefused(
             f"not signing: upstream DKIM2 chain result={result.status} "
             f"{detail}")
-
-    # -09 (contract E2): an unsigned instance's null body Recipe -- this
-    # host's own, above every valid signature -- is signed over (the
-    # verifier skips the null check for it in outbound mode); a null that
-    # arrived already signed failed the verification above ("has a null
-    # recipe") and was refused as a broken upstream chain.
 
 
 _warned_allow_null = False
@@ -1240,15 +1242,17 @@ def sign_message(source: "Source", selector: str, domain: str, keyfile: str,
                  skip_upstream_check: bool = False,
                  exploded: bool = False,
                  skip_from_check: bool = False,
-                 parent_from=None) -> bytes:
+                 parent_from=None,
+                 accept_localpass=()) -> bytes:
     """Sign a raw email message with DKIM2.
 
     A message that already carries a DKIM2 chain is verified first (outbound
     mode: an unsigned top Message-Instance is allowed); if the chain does not
     check out, SigningRefused is raised.  An unsigned instance with a null
     body Recipe is signed over (-09, contract E2); one an upstream
-    signature covers fails the verification.  Keys come from dns_data, else
-    the dns.json named by $DKIM2_DNS_JSON.
+    signature covers is signed over only when every domain that set one is
+    in accept_localpass (-11 §13.1), which the gate's verifier is given.
+    Keys come from dns_data, else the dns.json named by $DKIM2_DNS_JSON.
 
     allow_null_body_recipe is deprecated and does nothing (signing over our
     own null is now the only behaviour); a true value warns once.
@@ -1290,7 +1294,7 @@ def sign_message(source: "Source", selector: str, domain: str, keyfile: str,
             [hdr.decode("utf-8", errors="surrogateescape") for hdr in headers
              if _header_name(hdr) == b"message-instance"], existing_sig):
         upstream = _verify_upstream(raw, existing_sig, dns_data,
-                                    skip_timestamp_check)
+                                    skip_timestamp_check, accept_localpass)
 
     new_fields = sign_fields(
         headers, {alg: compute_body_hash(body, alg) for alg in (algs or ["sha256"])},
@@ -1331,9 +1335,10 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
     upstream is the gate's verdict: when the message already carries a
     DKIM2 chain, the dkim2verify.VerifyResult of verifying the message as
     received in outbound mode (MessageVerifier(..., full_chain=True,
-    allow_unsigned_mi=True), fed as the message arrives).  A chain with no
-    verdict, or a failing one, raises SigningRefused, as sign_message()
-    does.  The other arguments are sign_message()'s.
+    allow_unsigned_mi=True, accept_localpass=<the domains whose Null
+    Recipes this signer signs over>), fed as the message arrives).  A chain
+    with no verdict, or a failing one, raises SigningRefused, as
+    sign_message() does.  The other arguments are sign_message()'s.
 
     Returns the header fields to put at the top of the message, topmost
     first, each a str with its field name and no line break: the
@@ -1455,6 +1460,12 @@ def main():
     parser.add_argument("--allow-null-body-recipe", action="store_true",
                         help="deprecated, does nothing: an unsigned null body "
                              "Recipe is always signed over (-09)")
+    parser.add_argument("--accept-localpass", action="append", default=[],
+                        metavar="DOMAIN", dest="accept_localpass",
+                        help="accept a Null Recipe set by this d= "
+                             "(repeatable).  An upstream chain that verifies "
+                             "and has Null Recipes is signed over when every "
+                             "one was set by a listed d= (-11 §13.1)")
     parser.add_argument("--parent-from", action="append", default=[],
                         metavar="DOMAIN", dest="parent_from",
                         help="allow d= to sign for a From in this parent "
@@ -1492,7 +1503,8 @@ def main():
                               next_domain=args.next_domain, flags=args.flags,
                               exploded=args.exploded, algs=algs,
                               skip_timestamp_check=args.skip_timestamp_check,
-                              parent_from=parent_from_set(args.parent_from))
+                              parent_from=parent_from_set(args.parent_from),
+                              accept_localpass=args.accept_localpass)
     except SigningRefused as e:
         print(f"dkim2sign: {e}", file=sys.stderr)
         sys.exit(1)
