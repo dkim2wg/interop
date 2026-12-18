@@ -157,7 +157,15 @@ guides: LOCALPASS, the From rule, P-384 keys).
 4. authres-03 / debug-header-04 (F): add `localpass`.
 
 ## Decisions (Bron, 2026-12-18)
-1. Null Recipe (B): the Verifier always reports `localpass`; there is no
+1. Null Recipe (B), as revised the same day to match section 14.2: the
+   Verifier takes the list of domains whose Null Recipes this receiver
+   accepts. Every null from a listed domain: `localpass`. Any other:
+   `PERMERROR: Message-Instance m=<x> has a null recipe` (lowest unlisted
+   m=), decided after every other check. A localpass is signed over, and
+   the DKIM2Verify handler snapshots it. dkim2verify exits 0 for one. DSN
+   handling and the validators accept a null from any domain. The first
+   form of this decision follows; where the two differ, this paragraph
+   holds. First form: the Verifier always reports `localpass`; there is no
    Verifier option. Whether a hop signs on top of a localpass is that
    environment's configuration, as a set of domains allowed to set Null
    Recipes: Gate `AcceptLocalPass => [domains]`, `--accept-localpass D` in
@@ -168,4 +176,24 @@ guides: LOCALPASS, the From rule, P-384 keys).
    upstream-chain. dkim2verify exits 1 for localpass unless every null is
    from a domain given with --accept-localpass.
 4. Published by Bron (item F).
-2, 3. Open.
+2. From rule (C), verifiers: enforced. An instance above m=1 with a Body
+   Recipe other than the Null Recipe must have a header Recipe for From,
+   else `PERMERROR: Message-Instance m=<x> From header field is unchanged`.
+   Exception (Bron): an instance that keeps a From already Authentic for
+   the d= of the hop that added it (the lowest i= whose m= reaches the
+   instance) passes. The check runs after every Authentic From check.
+   A header-only Recipe does not need a From change (the spec text; Bron's
+   words were "any M-I with a recipe" -- confirm).
+3. From rule, signers: the Signer refuses to sign such an instance. One
+   hop adds one instance: `Hop->next_instance(Outbound => 1)` replaces the
+   unsigned instances above the signatures with one, so the wrap milter's
+   body change and Mailman's From rewrite are in the same instance.
+   Audit of the list managers (2026-12-18):
+   - Follow the rule: Mailman and Sympa with `dkim2_message_instance` on
+     (From always rewritten, one egress instance, or a Null Recipe), every
+     Reflector mode.
+   - Stock-Mailman route: needs `munge_from` unconditionally (already the
+     documented setting). Without it a DKIM2-signed post is now a 550.
+   - Topicbox: open. A group with `from=sender` adds a footer to a
+     DKIM2-signed post and keeps the author's From; so does the ARC
+     exemption for fastmail recipients. The 0.38 Signer refuses those.
