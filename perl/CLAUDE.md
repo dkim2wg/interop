@@ -1,4 +1,4 @@
-# Mail::DKIM2 — Perl implementation of draft-ietf-dkim-dkim2-spec-09
+# Mail::DKIM2 — Perl implementation of draft-ietf-dkim-dkim2-spec-11
 
 ## Project structure
 
@@ -15,12 +15,12 @@
 - `../dns.json` — shared DNS key records for interop testing
 - `../keys/` — shared private keys for interop testing
 - `../python/` — Python DKIM2 implementation (separate, for interop testing)
-- `../spec/` — draft-ietf-dkim-dkim2-spec-09.txt
+- `../spec/` — draft-ietf-dkim-dkim2-spec-11.txt
 
 ## Dependencies
 
 The only non-core CPAN dependency for cryptography is CryptX (provides
-Crypt::PK::RSA, Crypt::PK::Ed25519, Crypt::Digest::SHA256). Net::DNS does the
+Crypt::PK::RSA, Crypt::PK::Ed25519, Crypt::PK::ECC, Crypt::Digest::SHA256). Net::DNS does the
 public-key lookup. There is no dependency on Mail::DKIM. Recipe computation
 uses a built-in capped Myers diff (MessageInstance::_body_diff), the same
 algorithm as the C, Python, Go and Mailman generators.
@@ -38,7 +38,7 @@ whitespace differently. Keep them apart.
    hash alone, but inserting a fold where there was no whitespace adds a
    space and breaks every Message-Instance that hashed that field.
 
-2. **Signing input** (-09 §12.8; Canon's
+2. **Signing input** (-11 §12.8; Canon's
    `dkim2_canonicalize_sig_header`): covers only the Message-Instance and
    DKIM2-Signature fields. It unfolds and then deletes ALL WSP. Folding these
    two fields -- at creation or later -- cannot change any signature, and
@@ -150,7 +150,7 @@ in `../python/tests/expected/`. Both implementations must agree on:
 - Header hash computation (header ordering, canonicalization)
 - Body hash computation (simple body canonicalization)
 - Signing input construction (all MI first, then all DK2, then incomplete sig)
-- Signature computation (RSA-SHA256, Ed25519-SHA256)
+- Signature computation (RSA-SHA256, Ed25519-SHA256, NISTP384-SHA384)
 
 Known spec ambiguities found during interop testing are documented in
 `spec-review-notes.md`.

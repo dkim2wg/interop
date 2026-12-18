@@ -5,6 +5,78 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/sha.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
+#include <openssl/bn.h>
+
+#define P384_INT_LEN 48
+#define P384_SIG_LEN (2 * P384_INT_LEN)
+
+int dkim2_pkey_is_p384(EVP_PKEY *pkey) {
+    char group[32];
+    size_t gl = 0;
+    return EVP_PKEY_get_base_id(pkey) == EVP_PKEY_EC
+        && EVP_PKEY_get_group_name(pkey, group, sizeof group, &gl) == 1
+        && (strcmp(group, "secp384r1") == 0 || strcmp(group, "P-384") == 0);
+}
+
+/* nistp384-sha384 (-11 §3.4): ECDSA over SHA-384, the value r||s, 48
+   octets each. OpenSSL signs to DER, converted here. */
+static char *p384_sign(EVP_PKEY *privkey, const unsigned char *data, size_t datalen) {
+    unsigned char der[256], raw[P384_SIG_LEN];
+    size_t derlen = sizeof der;
+    char *b64out = NULL;
+    ECDSA_SIG *sig = NULL;
+    EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+    if (!mctx) return NULL;
+    if (!dkim2_pkey_is_p384(privkey)) goto done;
+    if (EVP_DigestSignInit(mctx, NULL, EVP_sha384(), NULL, privkey) <= 0) goto done;
+    if (EVP_DigestSign(mctx, der, &derlen, data, datalen) <= 0) goto done;
+    const unsigned char *dp = der;
+    sig = d2i_ECDSA_SIG(NULL, &dp, (long)derlen);
+    if (!sig) goto done;
+    if (BN_bn2binpad(ECDSA_SIG_get0_r(sig), raw, P384_INT_LEN) != P384_INT_LEN) goto done;
+    if (BN_bn2binpad(ECDSA_SIG_get0_s(sig), raw + P384_INT_LEN, P384_INT_LEN) != P384_INT_LEN)
+        goto done;
+    size_t b64len = ((sizeof raw + 2) / 3) * 4 + 2;
+    b64out = malloc(b64len);
+    if (b64out && b64_encode(raw, sizeof raw, b64out, b64len) < 0) {
+        free(b64out);
+        b64out = NULL;
+    }
+done:
+    ECDSA_SIG_free(sig);
+    EVP_MD_CTX_free(mctx);
+    return b64out;
+}
+
+/* 0 when raw (exactly 96 octets, r||s) is the signature of data. */
+static int p384_verify(EVP_PKEY *pubkey, const unsigned char *data, size_t datalen,
+                       const unsigned char *raw, size_t rawlen) {
+    if (rawlen != P384_SIG_LEN || !dkim2_pkey_is_p384(pubkey)) return -1;
+    int ok = 0;
+    unsigned char *der = NULL;
+    EVP_MD_CTX *mctx = NULL;
+    ECDSA_SIG *sig = ECDSA_SIG_new();
+    BIGNUM *r = BN_bin2bn(raw, P384_INT_LEN, NULL);
+    BIGNUM *s = BN_bin2bn(raw + P384_INT_LEN, P384_INT_LEN, NULL);
+    if (!sig || !r || !s || ECDSA_SIG_set0(sig, r, s) != 1) {
+        BN_free(r);
+        BN_free(s);
+        goto done;
+    }
+    int derlen = i2d_ECDSA_SIG(sig, &der);      /* sig owns r and s now */
+    if (derlen <= 0) goto done;
+    mctx = EVP_MD_CTX_new();
+    if (!mctx) goto done;
+    if (EVP_DigestVerifyInit(mctx, NULL, EVP_sha384(), NULL, pubkey) <= 0) goto done;
+    ok = EVP_DigestVerify(mctx, der, (size_t)derlen, data, datalen) == 1;
+done:
+    EVP_MD_CTX_free(mctx);
+    OPENSSL_free(der);
+    ECDSA_SIG_free(sig);
+    return ok ? 0 : -1;
+}
 
 /* ed25519-sha256: pre-hash signing input with SHA-256, then Ed25519-sign the digest.
    Both Python and Perl do this; it matches the algorithm name: SHA-256 first. */
@@ -19,6 +91,7 @@ static void sha256_of(const unsigned char *data, size_t len, unsigned char out[3
 
 char *dkim2_sign(EVP_PKEY *privkey, const char *alg,
     const unsigned char *data, size_t datalen) {
+    if (strcmp(alg, "nistp384-sha384") == 0) return p384_sign(privkey, data, datalen);
     int is_ed = (strcmp(alg, "ed25519-sha256") == 0);
 
     const unsigned char *to_sign = data;
@@ -83,6 +156,9 @@ int dkim2_verify(EVP_PKEY *pubkey, const char *alg,
     unsigned char sigbuf[1024];
     int siglen = b64_decode(sig_b64, sigbuf, sizeof sigbuf);
     if (siglen < 0) return -1;
+
+    if (strcmp(alg, "nistp384-sha384") == 0)
+        return p384_verify(pubkey, data, datalen, sigbuf, (size_t)siglen);
 
     int is_ed = (strcmp(alg, "ed25519-sha256") == 0);
 

@@ -86,9 +86,7 @@ def same(raw, splits=True, planned=True):
     planned=False: a message the plan hands back to the undo walk.  An
     instance whose Recipe is malformed on its own is reported from the
     header fields (contract C9), before either walk is planned."""
-    # Outbound mode with no signature: every null is the signer's own, so
-    # not a content error (contract E2).
-    if any(_mi_content_error(h, null_ok=True)
+    if any(_mi_content_error(h)
            for h in extract_mi_headers(parse_message(raw)[0])):
         planned = False
     ref, ref_trace = _run(raw, "undo")

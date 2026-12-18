@@ -1,0 +1,27 @@
+DKIM2-Signature: i=2; m=2; t=1766000000; d=test1.dkim2.com;
+	mf=PGZ3ZEB0ZXN0MS5ka2ltMi5jb20+;
+	rt=PHVAdGVzdDMuZGtpbTIuY29tPg==;
+	s=sel1:rsa-sha256:cVnW4nlPbK9um2A+KgNnjoB5KbC6Ick3wwHH+s13D/8CxS
+	sIsACvGcwWg7/wMWktdEbuijPD3kB2MWaaXvlumuOPiMipsY2ClJSZ6MVfVTyb7w
+	b/Si1cAU8lUYKvumKkMZhrR4jgDMqXd6QRNt89c+4zGuA4UZUyjIUM309Lfs/E6d
+	0w1xnxDYe2jDn5UqLgi1otrCq2e/X+msOKeyla+7oIIbdtwwj4SlPUttpSunLCTq
+	m5AkiRZH7GY8V6vjeQ7qS9bVc6DGO9krUy1fQMUqZNqS+FukM1CJB5cYlM4WXHTb
+	ng00BRpW9Y97opQm0BR5UW4NH0ztgj8/DrAPk7OA==;
+Message-Instance: m=2; h=sha256:PuYoDx6+h++oBgm9UF4FVP/9h7zweyDgV/n2IIa2zIQ=:F0OVVhaStujAAW1097odGTcGuaNRwQ2PvB5VoS80uOg=; r=eyJiIjpbeyJjIjpbMSwxXX1dfQ==;
+DKIM2-Signature: i=1; m=1; t=1766000000; d=test1.dkim2.com;
+	mf=PGFAdGVzdDEuZGtpbTIuY29tPg==;
+	rt=PGZ3ZEB0ZXN0MS5ka2ltMi5jb20+;
+	s=sel1:rsa-sha256:YzkBqL83HjOp7DeghJ+pmVjiwOzQ1VCjSEonWiZWWs1Eba
+	iiQRn6n43yW2Vem4Vg33Z7eu1RZF+qq85PdvIFAysA3Dep7Y9/WOmX7mUN/hlCp8
+	VLo3DwbRwC2c7ANYEcaSI8HwYfUQw7gfcn6IkOTN8E7/V/3Fq6YtvC1CNqaeOTEm
+	/YHn8YNJNzbFyWP5T8TmY7+17CPWvBUR1PKNDjEiDIJb9RJBbxQb59OM77rjvyzK
+	0rNoR+egF8P0QfxCT+xPL2Z/K5Zh4xeMrNXLTFo6eLmwyz760dALkiTGbK+kJzbd
+	cI//D0csl6P3sILzuNtzq94QhqmMsMAIxrEqkERA==;
+Message-Instance: m=1; h=sha256:PuYoDx6+h++oBgm9UF4FVP/9h7zweyDgV/n2IIa2zIQ=:DJJ/YOCzr01Qt9gISu2aZ++1kfZEgNkwnaQLLf8HrU4=;
+From: Author <a@test1.dkim2.com>
+To: list@test2.dkim2.com
+Subject: a post
+
+hello list
+-- 
+list footer

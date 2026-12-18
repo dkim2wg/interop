@@ -32,7 +32,7 @@ def _bad_recipe(recipe_json: bytes) -> bytes:
     """A list hop over an unsigned m=2 carrying exactly these Recipe bytes
     (the signer gate would refuse it, so it is not run)."""
     msg = add_mi(_hop1(), recipe_json=recipe_json)
-    return _to_list(msg, skip_upstream_check=True)
+    return _to_list(msg, skip_upstream_check=True, skip_from_check=True)
 
 
 def _pass(msg, **kw):
@@ -156,7 +156,7 @@ def test_d6_one_bad_step_names_its_path(rj, path):
     _fails_with(_bad_recipe(rj), _step_invalid(path))
 
 
-# A header Recipe key that is not a header field name (ftext, -09 §5) makes
+# A header Recipe key that is not a header field name (ftext, -11 §5) makes
 # the whole Recipe invalid, before its steps are looked at.
 @pytest.mark.parametrize("rj", [
     b'{"h":{"x y":[{"z":1}]}}',
@@ -586,10 +586,12 @@ def test_d9_plain_pass_is_fully_verified():
     assert _fv(bnv.build_positive_bottom_recipe()) == ("pass", True)
 
 
-def test_d9_null_body_recipe_is_now_permerror():
-    # -09 (contract E2): no longer a pass that is not fully verified.
+def test_d9_null_body_recipe_is_a_localpass():
+    # -11 §13.1 (a PERMERROR in -09, contract E2).
+    accept = {"accept_localpass": ["test2.dkim2.com"]}
+    assert _fv(bnv.build_positive_null_body(), **accept) == ("localpass", False)
+    assert _fv(bnv.build_positive_null_below(), **accept) == ("localpass", False)
     assert _fv(bnv.build_positive_null_body()) == ("permerror", False)
-    assert _fv(bnv.build_positive_null_below()) == ("permerror", False)
 
 
 def test_d9_non_pass_is_not_fully_verified():

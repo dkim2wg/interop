@@ -58,6 +58,10 @@ def _to_list(msg, **kw):
                 kw.pop("rcptto", ["b@example.net"]), **kw)
 
 
+# A list that changes the body puts its own address in From (-11 §11.2).
+LIST_FROM = replace_header(b"From", b"list@lists.example.org")
+
+
 # --- U: the "u" Recipe step -------------------------------------------------
 
 def test_u1_utf8_header_literal_is_d():
@@ -69,15 +73,15 @@ def test_u1_utf8_header_literal_is_d():
 
 def test_u2_non_utf8_body_line_is_u():
     hop1 = _hop1(raw=message(body=b"line one\r\ncaf\xe9\r\n"))
-    msg = add_mi(hop1, lambda h, b: (h, b"line one\r\ncafe\r\n"))
-    assert E.mi_recipe(msg, 2) == {"b": [{"c": [1, 1]}, {"u": ["Y2Fm6Q=="]}]}
+    msg = add_mi(hop1, lambda h, b: (LIST_FROM(h, b)[0], b"line one\r\ncafe\r\n"))
+    assert E.mi_recipe(msg, 2)["b"] == [{"c": [1, 1]}, {"u": ["Y2Fm6Q=="]}]
     _pass(_to_list(msg))
 
 
 def test_u2_utf8_body_line_stays_d_and_undoes_exactly():
     hop1 = _hop1(raw=message(body="naïve\r\n".encode()))
-    msg = add_mi(hop1, lambda h, b: (h, b"naive\r\n"))
-    assert E.mi_recipe(msg, 2) == {"b": [{"d": ["naïve"]}]}
+    msg = add_mi(hop1, lambda h, b: (LIST_FROM(h, b)[0], b"naive\r\n"))
+    assert E.mi_recipe(msg, 2)["b"] == [{"d": ["naïve"]}]
     _pass(_to_list(msg))
 
 
@@ -170,7 +174,7 @@ def test_empty_tag_fragments_are_syntax_errors():
 def test_f1_donotmodify_is_not_enforced():
     hop1 = _hop1(flags=["donotmodify"])
     assert E.sig_tag(hop1, 1, "f") == "donotmodify"
-    msg = add_mi(hop1, lambda h, b: (h, b + b"footer\r\n"))
+    msg = add_mi(hop1, lambda h, b: (LIST_FROM(h, b)[0], b + b"footer\r\n"))
     _pass(_to_list(msg))
 
 
@@ -282,7 +286,7 @@ def test_a1_from_authentic():
     not_auth = "FAIL: DKIM2-Signature i=1 matching From is not authentic"
     _fails_with(_hop1(d="example.net", mailfrom="a@example.net",
                       skip_from_check=True), not_auth)
-    # -09 §14.8 (contract E3.1) names more than one address and a domain
+    # -11 §14.8 (contract E3.1) names more than one address and a domain
     # literal specifically.
     many = "FAIL: DKIM2-Signature i=1 From has more than one address"
     for frm, want in (("a@example.com, b@example.com", many),

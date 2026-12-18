@@ -988,6 +988,47 @@ and test_spec07's long-rt= case (now 100 recipients; the >64 KB signing
 input is reached by signing two ~58 KB signatures in a chain).
 util/negative-vectors.sh with VERIFIERS=c: 146/146.
 
+## 30. Draft -11 port (2026-12-18)
+
+Tests: tests/test_spec11.c, which also runs every case in
+../vectors/spec-11.json with both chain walks. c/dkim2-spec.txt is the -11
+text. The "-09 §" pointers read "-11 §"; -09's §3.4 to §3.8 are §3.5 to §3.9.
+
+- **nistp384-sha384 (§3.4):** dkim2_crypto.c converts between OpenSSL's DER
+  signature and the 96-octet r||s. A value of any other length is "incorrect
+  signature". A k=nistp384 record's p= must be the 97-octet uncompressed
+  point, and OpenSSL must accept it as on the curve; anything else "is
+  malformed". dkim2_do_sign picks the algorithm for a P-384 key.
+- **localpass (§13.1, §14.2):** DKIM2_LOCALPASS is the last value of
+  dkim2_status_t. The verifier takes the domains whose Null Recipes this
+  receiver accepts in ctx->accept_localpass (exact match, ASCII case and one
+  trailing dot ignored). The Null Recipe rule is decided last:
+  mi_content_error collects the signed instances with a Null Recipe, and
+  every other check runs first, so any other fault is the one reported.
+  - Each Null Recipe's domain is listed: DKIM2_LOCALPASS, "Message-Instance
+    m=<x> has a null recipe", x the lowest instance with one.
+  - Otherwise: DKIM2_PERMERROR, "PERMERROR: Message-Instance m=<x> has a
+    null recipe", x the lowest instance whose domain is not listed.
+    dkim2_verify_result_t.null_refused_m and null_refused_domain hold x and
+    that domain.
+  - ctx->accept_any_localpass accepts every domain. It is for report tools;
+    the CLIs and the milter configuration have no switch for it.
+  The list comes from dkim2verify --accept-localpass, dkim2sign
+  --accept-localpass (dkim2_sign_config_t.accept_localpass) and the
+  milter's accept_localpass= lines, which apply in both modes.
+  dkim2verify exits 0 for a pass and for a localpass, and prints either
+  only with -v ("LOCALPASS: Message-Instance m=<x> has a null recipe").
+  The signer gate signs over a pass or a localpass, and refuses the
+  PERMERROR with "not signing: upstream DKIM2 chain result=permerror
+  (PERMERROR: Message-Instance m=<x> has a null recipe), set by <domain>".
+  The verifying milter reports dkim2=localpass and accepts, or reports
+  dkim2=permerror and rejects 550 5.7.1 as for any PERMERROR.
+  fake-cover-unparseable.eml is refused for its signature's syntax error,
+  which is found before the Null Recipe rule runs.
+- **From rule (§11.2, §14.8):** checked at the end of check_from_authentic,
+  after every Authentic From check. The signer's check is in from_refusal.
+- No DSN code here, so nothing sets accept_any_localpass outside the tests.
+
 ## Spec Quality Issues
 
 These are ambiguities and gaps in draft-ietf-dkim-dkim2-spec-04 that caused

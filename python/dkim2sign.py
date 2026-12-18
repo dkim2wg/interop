@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DKIM2 signer - draft-ietf-dkim-dkim2-spec-09
+DKIM2 signer - draft-ietf-dkim-dkim2-spec-11
 
 Takes a raw email, selector, domain, and keyfile and produces a signed
 message with Message-Instance and DKIM2-Signature headers on stdout.
@@ -55,7 +55,7 @@ def b64json(obj) -> str:
 
 
 def to_rfc5321_path(addr: str) -> str:
-    """Wrap an address as an RFC5321 path for mf=/rt= (-09 §10.5/§10.6):
+    """Wrap an address as an RFC5321 path for mf=/rt= (-11 §10.5/§10.6):
     angle brackets MUST be present. Empty -> '<>'.  A non-ASCII domain is
     recorded as its A-label (§18); the local part and an ASCII or literal
     domain are left exactly as given."""
@@ -156,7 +156,7 @@ FIELD_TOO_LONG = "header field too long"
 # Canonicalization for header hash (Section 6.2)
 # ---------------------------------------------------------------------------
 
-# Headers to exclude from the header hash (-09 §4, §4.1).  -08 took
+# Headers to exclude from the header hash (-11 §4, §4.1).  -08 took
 # Auto-Submitted and VBR-Info off the list: they are hashed (contract D1).
 _EXCLUDED_PREFIXES = (b"x-", b"received-")
 _EXCLUDED_NAMES = {
@@ -225,7 +225,7 @@ def canonicalize_header_field(raw_hdr: bytes) -> bytes:
     return (name + ":" + value).encode("utf-8", errors="surrogateescape")
 
 
-# -09 §3.1: two hashing algorithms are defined. Verifiers MUST implement
+# -11 §3.1: two hashing algorithms are defined. Verifiers MUST implement
 # both; Signers MAY implement either or both (we default to sha256).
 HASH_ALGS = {
     "sha256": lambda data: hashlib.sha256(data).digest(),
@@ -363,7 +363,7 @@ def build_message_instance_from_hashes(headers: list[bytes],
     """build_message_instance() for a caller that has hashed the body
     already (BodyHasher): body_hashes maps each algorithm to the raw digest
     compute_body_hash() gives, in the order they go into h=."""
-    # -09 §9.3: one hash-set per algorithm, comma separated. An algorithm
+    # -11 §9.3: one hash-set per algorithm, comma separated. An algorithm
     # MUST NOT appear more than once, so the algorithms must be
     # de-duplicated by the caller (the CLI does this).
     sets = ",".join(
@@ -393,7 +393,7 @@ def build_message_instance_from_hashes(headers: list[bytes],
 def _lowercase_recipe_keys(recipe):
     """Every JSON object key in a Recipe, lowercased, for output.
 
-    draft -09 §5: keys MUST be lower case -- the top-level "h"/"b", the
+    draft -11 §5: keys MUST be lower case -- the top-level "h"/"b", the
     header field names inside "h" (matching against the message stays
     case-insensitive), and the step keys.  Values are left alone.
     """
@@ -410,7 +410,7 @@ def _lowercase_recipe_keys(recipe):
 # ---------------------------------------------------------------------------
 #
 # An intermediary that changes a message records how to get the previous
-# version back (draft -09 §5.1/§5.2).  A literal that is valid UTF-8 (ASCII
+# version back (draft -11 §5.1/§5.2).  A literal that is valid UTF-8 (ASCII
 # included) goes out as a "d" string; any other literal -- a Latin-1 or
 # EUC-KR line, say, which JSON text cannot carry -- as a "u" item, the
 # canonical base64 of its raw octets.
@@ -784,7 +784,7 @@ def canonicalize_sig_header(raw_hdr: str) -> bytes:
 def _extract_tag(header_value: str, tag: str) -> str | None:
     """Extract a tag value from a DKIM2-style tag-list header value.
 
-    -09 §8, §9, §10: tag names are case-sensitive and MUST be lower case,
+    -11 §8, §9, §10: tag names are case-sensitive and MUST be lower case,
     so a tag is matched exactly; "M=1" is an unknown tag, ignored (contract
     D10, reversing -07 decision 2).  FWS is permitted around the '=' and ';'
     separators.
@@ -800,7 +800,7 @@ def _extract_tag(header_value: str, tag: str) -> str | None:
 
 def _tag_names(header_value: str) -> list[str]:
     """Tag names in a tag-list value, in order, exactly as written (for
-    duplicate detection per -09 §8: 'Tags with duplicate names MUST NOT
+    duplicate detection per -11 §8: 'Tags with duplicate names MUST NOT
     occur'; "m" and "M" are different tags, contract D10)."""
     names = []
     for part in header_value.split(";"):
@@ -821,7 +821,7 @@ def _get_version_from_mi(hdr: str) -> int:
 def _mi_hashes(hdr: str) -> str | None:
     """Extract the h= hash set of a Message-Instance header, FWS removed.
 
-    Folding whitespace may appear inside the base64 hashes (-09 §2.12), so
+    Folding whitespace may appear inside the base64 hashes (-11 §2.12), so
     strip it before comparing two instances' hashes.
     """
     colon = hdr.find(":")
@@ -878,7 +878,7 @@ def chain_number_error(field: str, tag: str, v: str | None,
     1*DIGIT in ASCII, else a syntax error (also zero); at most two digits
     and 1..MAX_CHAIN_NUMBER, so "01" is 1; and no more than
     MAX_CHAIN_LENGTH, since each number names one hop.  The field is named by
-    its own number (a DKIM2-Signature by i=, a Message-Instance by m=, -09
+    its own number (a DKIM2-Signature by i=, a Message-Instance by m=, -11
     §14.2): `ident` is that value as written, defaulting to `v`."""
     if v is None:
         return None
@@ -943,13 +943,13 @@ def compute_signature(mi_headers: list[str], sig_headers: list[str],
         mi_headers: Existing Message-Instance headers (as full header strings)
         sig_headers: Existing DKIM2-Signature headers (as full header strings)
         incomplete_sig: The DKIM2-Signature being created, with s= tag empty
-        private_key: Private key object (RSA or Ed25519)
-        algorithm: "rsa" or "ed25519"
+        private_key: Private key object (RSA, Ed25519 or P-384)
+        algorithm: the s= algorithm name ("rsa-sha256", ...)
 
     Returns:
         Raw signature bytes.
     """
-    # Per draft-ietf-dkim-dkim2-spec-09 Section 12.8:
+    # Per draft-ietf-dkim-dkim2-spec-11 Section 12.8:
     # 1. All MI headers in ascending v= order
     # 2. All prior DKIM2-Signature headers in ascending i= order
     # 3. The incomplete DKIM2-Signature being created
@@ -961,6 +961,13 @@ def compute_signature(mi_headers: list[str], sig_headers: list[str],
     # Canonicalize each header; each already ends in CRLF per spec Section 12.8
     canon = [canonicalize_sig_header(h) for h in ordered]
     data = b"".join(canon)
+
+    if algorithm == "nistp384-sha384":
+        # ECDSA over SHA-384 of the data; the value is r || s, 48 octets
+        # each (-11 §3.4), not the ASN.1 DER the library gives.
+        r, s = utils.decode_dss_signature(
+            private_key.sign(data, ec.ECDSA(hashes.SHA384())))
+        return r.to_bytes(48, "big") + s.to_bytes(48, "big")
 
     # Hash with SHA-256
     digest = hashlib.sha256(data).digest()
@@ -997,10 +1004,10 @@ def build_dkim2_signature(mi_headers: list[str], sig_headers: list[str],
     """Build a complete DKIM2-Signature header.
 
     If next_domain is given, the signature carries an nd= tag for an imaginary
-    forwarding hop (-09 §12.3) and omits mf=/rt=. Otherwise it carries
-    mf=/rt= as usual. Any flags are emitted as an f= tag (-09 §10.10).
+    forwarding hop (-11 §12.3) and omits mf=/rt=. Otherwise it carries
+    mf=/rt= as usual. Any flags are emitted as an f= tag (-11 §10.10).
 
-    -09 §12.5: above i=1, "exploded" is added when it was requested
+    -11 §12.5: above i=1, "exploded" is added when it was requested
     (`exploded`) or rt= holds more than one address; at i=1 it MUST NOT be
     set, so a request -- or a caller-supplied "exploded" flag -- is dropped.
 
@@ -1009,7 +1016,7 @@ def build_dkim2_signature(mi_headers: list[str], sig_headers: list[str],
     if timestamp is None:
         timestamp = int(time.time())
 
-    # -09 §12.3: an nd= hop carries nd= instead of mf=/rt=.
+    # -11 §12.3: an nd= hop carries nd= instead of mf=/rt=.
     if next_domain:
         chain = f"nd={next_domain}"
     else:
@@ -1067,6 +1074,9 @@ def load_private_key(keyfile: str) -> tuple:
         return key, "ed25519-sha256"
     elif isinstance(key, rsa.RSAPrivateKey):
         return key, "rsa-sha256"
+    elif (isinstance(key, ec.EllipticCurvePrivateKey)
+          and isinstance(key.curve, ec.SECP384R1)):
+        return key, "nistp384-sha384"
     else:
         raise ValueError(f"Unsupported key type: {type(key)}")
 
@@ -1080,10 +1090,11 @@ class SigningRefused(Exception):
 
 
 def _verify_upstream(raw: bytes, existing_sig, dns_data: dict | None,
-                     skip_timestamp_check: bool):
+                     skip_timestamp_check: bool, accept_localpass=()):
     """The verdict on the chain already on a message, for the signer's gate:
     the verifier in outbound mode (an unsigned top Message-Instance is the
-    one we are about to cover)."""
+    one we are about to cover), accepting the Null Recipes of the domains
+    in accept_localpass."""
     import os
     # dkim2verify imports this module, so import it lazily.
     import dkim2verify
@@ -1104,7 +1115,8 @@ def _verify_upstream(raw: bytes, existing_sig, dns_data: dict | None,
                                  f"{path}: {e}")
     return dkim2verify.verify_message(
         raw, dns_data, full_chain=True,
-        skip_timestamp_check=skip_timestamp_check, allow_unsigned_mi=True)
+        skip_timestamp_check=skip_timestamp_check, allow_unsigned_mi=True,
+        accept_localpass=accept_localpass)
 
 
 def _gate_upstream(result, existing_sig,
@@ -1114,10 +1126,11 @@ def _gate_upstream(result, existing_sig,
     (allow_unsigned_mi: an unsigned top Message-Instance is the one we are
     about to cover), or None if nobody verified it.  A signature with m=k
     covers instances 1..k; an instance above every valid signature's m= with
-    a null body Recipe is this hop's own and is signed over (-09, contract
-    E2: it will PERMERROR downstream regardless, but our header changes are
-    signed).  A null some upstream signature already covers fails
-    verification and is refused like any other broken upstream chain."""
+    a null body Recipe is this hop's own and is signed over (our header
+    changes are signed).  A Null Recipe some upstream signature already
+    covers is extended only by arrangement (-11 §13.1): the verifier that
+    made `result` was given the domains this signer accepts, so a localpass
+    is signed over and its PERMERROR for an unlisted domain is refused."""
     # A top signature with nd= may only be extended by the domain it names.
     if existing_sig:
         top_sig = max(existing_sig, key=_get_seq_from_sig)
@@ -1131,10 +1144,15 @@ def _gate_upstream(result, existing_sig,
     if result is None:
         raise SigningRefused(
             "not signing: the upstream DKIM2 chain has not been verified")
+    if result.status == "localpass":
+        return
+    if result.null_refused:
+        raise SigningRefused(
+            f"not signing: upstream DKIM2 chain result={result.status} "
+            f"{result.message}, set by {result.null_refused[1]}")
     if not result.ok:
         detail = "; ".join(result.errors) or result.message
         if any(("v=" in e or "ecipe" in e or "Message-Instance" in e)
-               and not e.endswith(" has a null recipe")
                for e in result.errors) and result.status != "fail":
             raise SigningRefused(
                 f"not signing: Message-Instance chain does not undo cleanly: "
@@ -1142,12 +1160,6 @@ def _gate_upstream(result, existing_sig,
         raise SigningRefused(
             f"not signing: upstream DKIM2 chain result={result.status} "
             f"{detail}")
-
-    # -09 (contract E2): an unsigned instance's null body Recipe -- this
-    # host's own, above every valid signature -- is signed over (the
-    # verifier skips the null check for it in outbound mode); a null that
-    # arrived already signed failed the verification above ("has a null
-    # recipe") and was refused as a broken upstream chain.
 
 
 _warned_allow_null = False
@@ -1174,7 +1186,7 @@ def _extract_mi_recipe(mi_hdr: str):
 
 
 def _from_needs_check(existing_mi: list[str], existing_sig: list[str]) -> bool:
-    """-09 §12.4: the signer chooses d= so From is Authentic when it signs
+    """-11 §12.4: the signer chooses d= so From is Authentic when it signs
     the original message (no DKIM2-Signature yet), or when From was changed
     -- by a Message-Instance above the highest m= any signature covers,
     whose header Recipe has a "from" key."""
@@ -1192,9 +1204,43 @@ def _from_needs_check(existing_mi: list[str], existing_sig: list[str]) -> bool:
     return False
 
 
+def _body_change_keeping_from(existing_mi: list[str], existing_sig: list[str]):
+    """-11 §11.2: the lowest Message-Instance above m=1 that no signature
+    covers yet, has a Body Recipe other than the Null Recipe and no "from"
+    key in its header Recipe, as (m, whether a later instance changes
+    From); None when there is none.  Such an instance may be signed only
+    if the From it keeps is Authentic for d=; below a later From change
+    that From is not at hand, so the signer refuses."""
+    import dkim2undo        # (it imports this module)
+    covered = max((_get_mi_from_sig(s) or 0
+                   for s in existing_sig if _sig_has_valid_i(s)), default=0)
+    kept = None
+    for mi in sorted(existing_mi, key=_get_version_from_mi):
+        m = _get_version_from_mi(mi)
+        if m <= covered or m < 2:
+            continue
+        recipe = _extract_mi_recipe(mi)
+        if not isinstance(recipe, dict):
+            continue
+        # A Recipe that is not well formed says nothing here.
+        try:
+            dkim2undo.validate_recipes(recipe)
+        except ValueError:
+            continue
+        h = recipe.get("h")
+        changes_from = isinstance(h, dict) and any(
+            isinstance(key, str) and key.lower() == "from" for key in h)
+        if kept is None:
+            if recipe.get("b") is not None and not changes_from:
+                kept = (m, False)
+        elif changes_from:
+            return (kept[0], True)
+    return kept
+
+
 def _from_refusal(from_fields: list[bytes], domain: str,
                   parent_from) -> str | None:
-    """-09 §12.4, contract E3.4: None if the From is Authentic for d=domain,
+    """-11 §12.4, contract E3.4: None if the From is Authentic for d=domain,
     else the refusal text.  The downward match signs; the upward match (d=
     below the From domain) signs only when parent_from(from_domain) says
     so.  No Domain Policy Record is looked up."""
@@ -1230,20 +1276,22 @@ def sign_message(source: "Source", selector: str, domain: str, keyfile: str,
                  skip_upstream_check: bool = False,
                  exploded: bool = False,
                  skip_from_check: bool = False,
-                 parent_from=None) -> bytes:
+                 parent_from=None,
+                 accept_localpass=()) -> bytes:
     """Sign a raw email message with DKIM2.
 
     A message that already carries a DKIM2 chain is verified first (outbound
     mode: an unsigned top Message-Instance is allowed); if the chain does not
     check out, SigningRefused is raised.  An unsigned instance with a null
     body Recipe is signed over (-09, contract E2); one an upstream
-    signature covers fails the verification.  Keys come from dns_data, else
-    the dns.json named by $DKIM2_DNS_JSON.
+    signature covers is signed over only when every domain that set one is
+    in accept_localpass (-11 §13.1), which the gate's verifier is given.
+    Keys come from dns_data, else the dns.json named by $DKIM2_DNS_JSON.
 
     allow_null_body_recipe is deprecated and does nothing (signing over our
     own null is now the only behaviour); a true value warns once.
 
-    -09 §12.4: when the message is being signed for the first time, or a
+    -11 §12.4: when the message is being signed for the first time, or a
     Message-Instance no signature covers yet changed From, the From header
     field must be Authentic for `domain`, or SigningRefused is raised with
     "From header field is not Authentic for d=<domain>".  A From domain at
@@ -1254,7 +1302,7 @@ def sign_message(source: "Source", selector: str, domain: str, keyfile: str,
     parent_from that case is refused.  The signer looks no Domain Policy
     Record up.
 
-    exploded=True asks for the "exploded" flag (-09 §12.5): it is set above
+    exploded=True asks for the "exploded" flag (-11 §12.5): it is set above
     i=1 when requested or when rt= holds more than one address.
 
     skip_upstream_check=True bypasses the gate entirely, and
@@ -1280,7 +1328,7 @@ def sign_message(source: "Source", selector: str, domain: str, keyfile: str,
             [hdr.decode("utf-8", errors="surrogateescape") for hdr in headers
              if _header_name(hdr) == b"message-instance"], existing_sig):
         upstream = _verify_upstream(raw, existing_sig, dns_data,
-                                    skip_timestamp_check)
+                                    skip_timestamp_check, accept_localpass)
 
     new_fields = sign_fields(
         headers, {alg: compute_body_hash(body, alg) for alg in (algs or ["sha256"])},
@@ -1321,9 +1369,10 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
     upstream is the gate's verdict: when the message already carries a
     DKIM2 chain, the dkim2verify.VerifyResult of verifying the message as
     received in outbound mode (MessageVerifier(..., full_chain=True,
-    allow_unsigned_mi=True), fed as the message arrives).  A chain with no
-    verdict, or a failing one, raises SigningRefused, as sign_message()
-    does.  The other arguments are sign_message()'s.
+    allow_unsigned_mi=True, accept_localpass=<the domains whose Null
+    Recipes this signer signs over>), fed as the message arrives).  A chain
+    with no verdict, or a failing one, raises SigningRefused, as
+    sign_message() does.  The other arguments are sign_message()'s.
 
     Returns the header fields to put at the top of the message, topmost
     first, each a str with its field name and no line break: the
@@ -1371,6 +1420,15 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
         if refusal:
             raise SigningRefused(refusal)
 
+    if not skip_from_check:
+        kept = _body_change_keeping_from(existing_mi, existing_sig)
+        if kept is not None:
+            k, from_changed_later = kept
+            from_fields = [h for h in headers if _header_name(h) == b"from"]
+            if from_changed_later or _from_refusal(from_fields, domain, parent_from):
+                raise SigningRefused(
+                    f"Message-Instance m={k} From header field is unchanged")
+
     # Determine version numbers
     top_mi = None
     mi_version = 1
@@ -1386,7 +1444,7 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
     mi_hdr = build_message_instance_from_hashes(headers, body_hashes,
                                                 version=mi_version)
 
-    # -09 §12.1: a hop that leaves both hashes unchanged adds no new
+    # -11 §12.1: a hop that leaves both hashes unchanged adds no new
     # Message-Instance at all — it signs against the existing top instance and
     # reuses its m=.  Emitting an instance with identical hashes and no Recipe
     # is not forbidden, but §12.1 still calls it "most likely to be pointless
@@ -1414,7 +1472,7 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Sign an email with DKIM2 (draft-ietf-dkim-dkim2-spec-09)")
+        description="Sign an email with DKIM2 (draft-ietf-dkim-dkim2-spec-11)")
     parser.add_argument("message", help="Path to raw email file (- for stdin)")
     parser.add_argument("-s", "--selector", required=True,
                         help="DKIM2 selector name")
@@ -1435,16 +1493,22 @@ def main():
                         help="Signature flag (f=); repeatable")
     parser.add_argument("--exploded", action="store_true",
                         help="this hop sends copies to more than one address: "
-                             "set the exploded flag (-09 §12.5; never at i=1, "
+                             "set the exploded flag (-11 §12.5; never at i=1, "
                              "and set anyway when rt= has more than one "
                              "address)")
     parser.add_argument("--hash", dest="hash_algs", default="sha256",
                         choices=["sha256", "sha512", "both"],
                         help="hash algorithm(s) for the Message-Instance h= tag "
-                             "(-09 §3.1; default sha256)")
+                             "(-11 §3.1; default sha256)")
     parser.add_argument("--allow-null-body-recipe", action="store_true",
                         help="deprecated, does nothing: an unsigned null body "
-                             "Recipe is always signed over (-09)")
+                             "Recipe is always signed over")
+    parser.add_argument("--accept-localpass", action="append", default=[],
+                        metavar="DOMAIN", dest="accept_localpass",
+                        help="accept a Null Recipe set by this d= "
+                             "(repeatable).  An upstream chain that verifies "
+                             "and has Null Recipes is signed over when every "
+                             "one was set by a listed d= (-11 §13.1)")
     parser.add_argument("--parent-from", action="append", default=[],
                         metavar="DOMAIN", dest="parent_from",
                         help="allow d= to sign for a From in this parent "
@@ -1482,7 +1546,8 @@ def main():
                               next_domain=args.next_domain, flags=args.flags,
                               exploded=args.exploded, algs=algs,
                               skip_timestamp_check=args.skip_timestamp_check,
-                              parent_from=parent_from_set(args.parent_from))
+                              parent_from=parent_from_set(args.parent_from),
+                              accept_localpass=args.accept_localpass)
     except SigningRefused as e:
         print(f"dkim2sign: {e}", file=sys.stderr)
         sys.exit(1)

@@ -1,4 +1,4 @@
-// WebCrypto wrappers for DKIM2. Built from draft-ietf-dkim-dkim2-spec-09 §3.
+// WebCrypto wrappers for DKIM2. Built from draft-ietf-dkim-dkim2-spec-11 §3.
 import { b64ToBytes, bytesToB64 } from './b64.js';
 
 const subtle = globalThis.crypto.subtle;
@@ -42,7 +42,7 @@ export async function verifyRsa(keyB64, sigBytes, msgBytes) {
   } catch (e) {
     throw new Error('key-malformed', { cause: e });
   }
-  // -09 §3.2, §14.6: Verifiers MUST NOT validate signatures with keys
+  // §3.2, §14.6: Verifiers MUST NOT validate signatures with keys
   // shorter than 1024 bits, even if the maths would verify: such a key is
   // "too short" (contract E5).
   if (key.algorithm.modulusLength < 1024) throw new Error('key-short');
@@ -84,7 +84,7 @@ function pkcs1ToSpki(pkcs1) {
 
 export async function verifyEd25519(rawPubB64, sigBytes, hashBytes) {
   const rawPub = b64ToBytes(rawPubB64);
-  // -09 §14.5: an Ed25519 key is exactly 32 octets (so a DER
+  // §14.5: an Ed25519 key is exactly 32 octets (so a DER
   // SubjectPublicKeyInfo is malformed too).
   if (rawPub.length !== 32) throw new Error('key-malformed');
   let key;
@@ -97,4 +97,21 @@ export async function verifyEd25519(rawPubB64, sigBytes, hashBytes) {
   }
   // §3.3: Ed25519 signs the SHA-256 hash value as its message.
   return subtle.verify({ name: 'Ed25519' }, key, sigBytes, hashBytes);
+}
+
+// §3.4, dns-04 §4.3: a nistp384 key is the 97-octet uncompressed point
+// (0x04, x, y) on P-384; the signature is r || s, 48 octets each, over the
+// signing input hashed with SHA-384.
+export async function verifyP384(rawPubB64, sigBytes, msgBytes) {
+  const rawPub = b64ToBytes(rawPubB64);
+  if (rawPub.length !== 97 || rawPub[0] !== 0x04) throw new Error('key-malformed');
+  let key;
+  try {
+    key = await subtle.importKey('raw', rawPub, { name: 'ECDSA', namedCurve: 'P-384' }, false, ['verify']);
+  } catch (e) {
+    // A point that is not on the curve.
+    throw new Error('key-malformed', { cause: e });
+  }
+  if (sigBytes.length !== 96) return false;
+  return subtle.verify({ name: 'ECDSA', hash: 'SHA-384' }, key, sigBytes, msgBytes);
 }

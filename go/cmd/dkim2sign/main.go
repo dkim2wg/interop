@@ -21,7 +21,7 @@ func main() {
 	hashAlgs := flag.String("hash", "sha256",
 		"hash algorithm(s) for the Message-Instance h= tag: sha256, sha512 or both (§3.1)")
 	allowNull := flag.Bool("allow-null-body-recipe", false,
-		"deprecated, does nothing: this hop's own unsigned null body Recipes are always signed over, and a null that arrived signed is always refused")
+		"deprecated, does nothing: this hop's own unsigned null body Recipes are always signed over; for a null that arrived signed see -accept-localpass")
 	dnsJSON := flag.String("dns-json", os.Getenv("DKIM2_DNS_JSON"),
 		"dns.json for verifying an upstream chain before signing (default $DKIM2_DNS_JSON, else real DNS)")
 	exploded := flag.Bool("exploded", false,
@@ -31,6 +31,9 @@ func main() {
 	var parentFrom stringList
 	flag.Var(&parentFrom, "parent-from",
 		"allow -domain to sign for a From in this parent domain (repeatable)")
+	var acceptLocalPass stringList
+	flag.Var(&acceptLocalPass, "accept-localpass",
+		"sign over an upstream Null Recipe set by this domain (§13.1; repeatable)")
 	flag.Parse()
 
 	if *selector == "" || *domain == "" || *keyFile == "" {
@@ -92,6 +95,7 @@ func main() {
 		Exploded:           *exploded,
 		SkipTimestampCheck: *ignoreTS,
 		ParentFrom:         dkim2.ParentFromSet(parentFrom),
+		AcceptLocalPass:    acceptLocalPass,
 	}
 	if *dnsJSON != "" {
 		opts.Fetcher = &dkim2.JSONKeyFetcher{Path: *dnsJSON}

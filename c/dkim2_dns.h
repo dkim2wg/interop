@@ -29,7 +29,7 @@ int dkim2_txt_push(dkim2_txt_t *t, const char *s, size_t len);
    untouched) to fall through to the next source. */
 extern int (*dkim2_dns_txt_hook)(const char *qname, dkim2_txt_t *out);
 
-/* The first tag of a record (-09 §3.7, §3.8; contract E3.2/E4): 1 when it
+/* The first tag of a record (-11 §3.8, §3.9; contract E3.2/E4): 1 when it
    is v= with the value exactly "DKIM1" (case-sensitive, WSP allowed around
    '=' and before the tag), 2 when it is v= with any other value, 0 when
    the first tag is not v= at all or does not parse. Linear in len. */
@@ -46,7 +46,7 @@ int dkim2_dns_txt_from_answer(const unsigned char *answer, int anslen, int herr,
    a buffer that holds any DNS message. As dkim2_dns_txt_from_answer. */
 int dkim2_dns_txt_live(const char *qname, dkim2_txt_t *out);
 
-/* Domain Policy Record outcome for a From domain (-09 §3.8, §14.8). */
+/* Domain Policy Record outcome for a From domain (-11 §3.9, §14.8). */
 typedef enum {
     DKIM2_POLICY_OPEN = 0,  /* no v=DKIM1 record, or one without "strict":
                                subdomains are authorized */
@@ -71,7 +71,7 @@ dkim2_policy_t dkim2_dns_get_policy(const char *dom);
    feed wire-format RRsets -- several RRs, one RR in several strings. */
 extern int (*dkim2_dns_query_hook)(const char *qname, unsigned char *answer, int anslen);
 
-/* *errp values (-09 §14.5 wording, to follow "public key <selector> ").
+/* *errp values (-11 §14.5 wording, to follow "public key <selector> ").
    The first six mean a record is present but unusable; ABSENT and FETCH
    are lookup outcomes. ("OOM" is the only other value, as TEMPERROR.) */
 extern const char DKIM2_KEYERR_MULTIPLE[];  /* "has multiple records" */
@@ -81,16 +81,16 @@ extern const char DKIM2_KEYERR_ALG[];       /* "algorithm mismatch" (unknown k=)
 extern const char DKIM2_KEYERR_MALFORMED[]; /* "is malformed": p= is base64 but no
                                                key of its type -- an Ed25519 key
                                                not 32 octets, an RSA key that
-                                               does not load (-09 §14.5; D7) */
+                                               does not load (-11 §14.5; D7) */
 extern const char DKIM2_KEYERR_SHORT[];     /* "too short": an RSA key under 1024
-                                               bits (-09 §3.2, §14.5; E5) */
+                                               bits (-11 §3.2, §14.5; E5) */
 
 extern const char DKIM2_KEYERR_ABSENT[];   /* "does not exist" (PERMERROR) */
 extern const char DKIM2_KEYERR_FETCH[];    /* "could not be fetched" (TEMPERROR) */
 
 /* Look up the DKIM public key for selector._domainkey.domain:
    dkim2_dns_txt_hook, then dkim2_dns_override, then live DNS. Records whose
-   first tag is v= other than DKIM1 are dropped before counting (-09 §3.7,
+   first tag is v= other than DKIM1 are dropped before counting (-11 §3.8,
    contract E4).
    On success: returns allocated dkim2_pubkey_t, sets *statusp = DKIM2_OK.
    On failure: returns NULL, sets *statusp and *errp appropriately.

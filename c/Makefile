@@ -44,7 +44,7 @@ TESTS = tests/test_base64 tests/test_tagparse tests/test_hash \
         tests/test_body_diff tests/test_strictness \
         tests/test_plan tests/test_prefetch tests/test_threads \
         tests/test_domain tests/test_spec07 tests/test_spec08 tests/test_spec09 \
-        tests/test_milter tests/test_malformed_header tests/test_limits
+        tests/test_spec11 tests/test_milter tests/test_malformed_header tests/test_limits
 
 GATE_FIXTURES = tests/.gate-fixtures
 
@@ -111,6 +111,10 @@ tests/test_spec08: tests/test_spec08.c tests/spec_harness.h eml_parse.o $(CORE_O
 
 # E3.4 runs ./dkim2sign (order-only: the test need not relink when it changes).
 tests/test_spec09: tests/test_spec09.c tests/spec_harness.h eml_parse.o $(CORE_OBJS) | dkim2sign
+	$(CC) $(CFLAGS) -o $@ $(filter-out %.h,$^) $(LDFLAGS)
+
+# Runs ./dkim2sign and ./dkim2verify (order-only, as test_spec09).
+tests/test_spec11: tests/test_spec11.c tests/spec_harness.h eml_parse.o $(CORE_OBJS) | dkim2sign dkim2verify
 	$(CC) $(CFLAGS) -o $@ $(filter-out %.h,$^) $(LDFLAGS)
 
 # The milter's callbacks against a fake libmilter (tests/stub), so this

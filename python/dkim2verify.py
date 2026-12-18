@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DKIM2 verifier - draft-ietf-dkim-dkim2-spec-09
+DKIM2 verifier - draft-ietf-dkim-dkim2-spec-11
 
 Takes a signed email and verifies its DKIM2 signatures using public keys
 from a dns.json file or DNS TXT records (dkim2dns; looked up in the
@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +91,7 @@ def load_dns_json(path: str) -> dict:
 
 
 class KeyRecordError(Exception):
-    """A key record that exists but MUST NOT be used (-09 §14.5).
+    """A key record that exists but MUST NOT be used (-11 §14.5).
 
     `what` completes "public key <selector> ...": "has multiple records",
     "has a syntax error", "has been revoked", "algorithm mismatch", "is
@@ -107,7 +107,7 @@ _KEY_TAG_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _WSP = " \t\r\n"
 # RFC 6376 §3.2 tag-value: VALCHARs, with WSP/FWS only between them. Every
 # value is checked, including tags that are otherwise ignored, so a NUL, DEL
-# or 8-bit byte anywhere makes the record a syntax error (-09 §14.5).
+# or 8-bit byte anywhere makes the record a syntax error (-11 §14.5).
 _KEY_TAG_VALUE = re.compile(r"(?:[\x21-\x3a\x3c-\x7e]+(?:[ \t\r\n]+[\x21-\x3a\x3c-\x7e]+)*)?")
 
 
@@ -149,7 +149,8 @@ def lookup_public_key(domain: str, selector: str, dns_data):
     character-strings of one RR, concatenated with nothing between them
     (dkim2-dns-00 §3.4.2.2). More than one TXT record is an error.
 
-    Returns (key_object, key_type) with key_type "rsa" or "ed25519".
+    Returns (key_object, key_type) with key_type "rsa", "ed25519" or
+    "nistp384".
     Raises KeyError if there is no record (absent key), KeyRecordError if
     the record exists but MUST NOT be used, DNSTempError if a live lookup
     could not be completed.
@@ -158,7 +159,7 @@ def lookup_public_key(domain: str, selector: str, dns_data):
         txts = dns_data.txt_records(f"{selector}._domainkey.{domain}")
     else:
         txts = _dns_json_txts(dns_data, domain, f"{selector}._domainkey")
-    # -09 §3.7 (contract E4): a TXT record whose first tag is v= with a
+    # -11 §3.8 (contract E4): a TXT record whose first tag is v= with a
     # value other than DKIM1 (an SPF record, say) is not a key record and is
     # discarded before counting.  One with no v= at all is kept.
     txts = [t for t in txts if _first_tag_v(t) in (None, "DKIM1")]
@@ -196,18 +197,18 @@ def _parse_key_txt(txt: str):
     tags = parse_key_record(txt)
     if tags is None or "p" not in tags:
         raise KeyRecordError("has a syntax error")
-    # h= (retired), n=, s=, t= and unknown tags are ignored (-09 §14.5).
+    # h= (retired), n=, s=, t= and unknown tags are ignored (-11 §14.5).
     p = _strip_fws(tags["p"])
     if p == "":
         raise KeyRecordError("has been revoked")
     key_type = tags.get("k", "rsa")
-    if key_type not in ("rsa", "ed25519"):
+    if key_type not in ("rsa", "ed25519", "nistp384"):
         raise KeyRecordError("algorithm mismatch")
     pub_bytes = _b64decode_strict(p)
     if not pub_bytes:
         raise KeyRecordError("has a syntax error")
 
-    # -09 §3.2, §14.5 (contract D7): a p= that is base64 but is not a key of
+    # -11 §3.2, §14.5 (contract D7): a p= that is base64 but is not a key of
     # its type is "is malformed" (one that is not base64 at all stays "has a
     # syntax error", above).
     if key_type == "ed25519":
@@ -219,8 +220,19 @@ def _parse_key_txt(txt: str):
             return ed25519.Ed25519PublicKey.from_public_bytes(pub_bytes), "ed25519"
         except ValueError:
             raise KeyRecordError("is malformed")
+    if key_type == "nistp384":
+        # Exactly the 97-octet uncompressed point, 0x04 || x || y, on the
+        # curve (dkim2-dns-04 §4.3); a compressed point or a DER
+        # SubjectPublicKeyInfo is malformed.
+        if len(pub_bytes) != 97 or pub_bytes[0] != 4:
+            raise KeyRecordError("is malformed")
+        try:
+            return ec.EllipticCurvePublicKey.from_encoded_point(
+                ec.SECP384R1(), pub_bytes), "nistp384"
+        except ValueError:
+            raise KeyRecordError("is malformed")
     # RSA: DER-encoded SubjectPublicKeyInfo, which must hold an RSA key of
-    # at least 1024 bits (-09 §3.2: MUST NOT validate a shorter one; up to
+    # at least 1024 bits (-11 §3.2: MUST NOT validate a shorter one; up to
     # 4096 MUST verify, and a larger one may).
     try:
         key = serialization.load_der_public_key(pub_bytes)
@@ -229,7 +241,7 @@ def _parse_key_txt(txt: str):
     if not isinstance(key, rsa.RSAPublicKey):
         raise KeyRecordError("is malformed")
     if key.key_size < 1024:
-        raise KeyRecordError("too short")      # -09 §3.2, §14.6 (contract E5)
+        raise KeyRecordError("too short")      # -11 §3.2, §14.6 (contract E5)
     return key, "rsa"
 
 
@@ -251,7 +263,7 @@ def _envelope_addr_equal(a: str, b: str) -> bool:
 
 
 def _paths_bracketed(value: str) -> bool:
-    """-09 §10.5/§10.6: every present mf= and rt= entry MUST be a bracketed
+    """-11 §10.5/§10.6: every present mf= and rt= entry MUST be a bracketed
     RFC5321 path (matches <...>, incl. <>); one that is not base64 is not.
     nd= hops carry no mf/rt, so have nothing to check."""
     for tag in ("mf", "rt"):
@@ -293,8 +305,8 @@ def _rt_domains(sig_value: str) -> list[str]:
 
 
 def _chain_custody_errors(sig_by_seq: list[str]) -> list[str]:
-    """draft -09 §7.1 item 1, §14.4: the Chain of Custody, as the contract's
-    C4 steps.  Every failure is a FAIL (-09 §14.4, contract D5).
+    """draft -11 §7.1 item 1, §14.4: the Chain of Custody, as the contract's
+    C4 steps.  Every failure is a FAIL (-11 §14.4, contract D5).
 
     For every signature S with a non-null mf= and no nd=, the mf= domain
     must relaxed-match S's d=.  Then for each S above i=1, with P the
@@ -358,7 +370,7 @@ def _from_authentic_errors(content_headers: list[bytes],
                            mi_by_version: dict[int, str],
                            sig_by_seq: list[str],
                            policy=None) -> list[str]:
-    """draft -09 §11, §14.8: the From in effect when each signature was made
+    """draft -11 §11, §14.8: the From in effect when each signature was made
     must be Authentic for it (contract C5, Ruling 19; E3.1).
 
     State k is the header fields as they were when Message-Instance m=k was
@@ -376,6 +388,12 @@ def _from_authentic_errors(content_headers: list[bytes],
     error returned.  `policy(dom)` gives the Domain Policy Record state for
     an upward match (_policy_state); None means no lookup may be made (the
     message already has an error), so such a pair is not judged.
+
+    Then -11 §11.2: an instance above m=1 with a Body Recipe other than the
+    Null Recipe must change From as well.  One that keeps its From is
+    "Message-Instance m=<k> From header field is unchanged", unless that
+    From is already Authentic for the hop that added it: the lowest i=
+    whose m= reaches the instance.
     """
     sigs = []
     for h in sig_by_seq:
@@ -388,6 +406,7 @@ def _from_authentic_errors(content_headers: list[bytes],
     # instance's header Recipe replaced From.
     states: dict[int, list[bytes]] = {}
     changes_from: set[int] = set()
+    keeps_from: set[int] = set()    # a body Recipe, not null, and no "from"
     headers = list(content_headers)
     for version in sorted(mi_by_version, reverse=True):
         states[version] = headers
@@ -397,11 +416,14 @@ def _from_authentic_errors(content_headers: list[bytes],
             recipes = decode_recipes(mi_by_version[version])
         except (ValueError, TypeError):
             break
+        if isinstance(recipes, dict) and recipes.get("b") is not None:
+            keeps_from.add(version)
         h = recipes.get("h") if isinstance(recipes, dict) else None
         if not isinstance(h, dict) or not h:
             continue
         if any(isinstance(k, str) and k.lower() == "from" for k in h):
             changes_from.add(version)
+            keeps_from.discard(version)
         try:
             headers = reconstruct_headers(headers, h)
         except ValueError:
@@ -419,6 +441,17 @@ def _from_authentic_errors(content_headers: list[bytes],
         err = _from_pair_error(i_val, _from_fields(states[m_val]), d, policy)
         if err:
             return [err]
+
+    prev_m = 0
+    for i_val, m_val, d in sigs:
+        for k in sorted(k for k in keeps_from if prev_m < k <= m_val and k in states):
+            err = _from_pair_error(i_val, _from_fields(states[k]), d, policy)
+            if err and err.startswith("TEMPERROR:"):
+                return [err]
+            if err:
+                return [f"PERMERROR: Message-Instance m={k} From header field "
+                        f"is unchanged"]
+        prev_m = max(prev_m, m_val)
     return []
 
 
@@ -453,7 +486,7 @@ def _from_pair_error(i_val: int, from_fields: list[bytes], d: str,
 
 
 # ---------------------------------------------------------------------------
-# The Domain Policy Record (-09 §3.8, DKIMKEYS -03 §6; contract E3.2)
+# The Domain Policy Record (-11 §3.9, DKIMKEYS -04 §6; contract E3.2)
 # ---------------------------------------------------------------------------
 
 POLICY_OPEN = "open"            # subdomains are authorized
@@ -529,7 +562,7 @@ class _PolicyCache:
 def _strip_fws(s: str) -> str:
     """Remove folding whitespace from a tag value.
 
-    Per -09 §2.12 folding whitespace may appear inside a base64 string or
+    Per -11 §2.12 folding whitespace may appear inside a base64 string or
     around the colons of an s= item, and MUST be ignored when the value is
     used.  Selectors, algorithm names and base64 never contain significant
     whitespace, so removing all of it is safe.
@@ -540,7 +573,7 @@ def _strip_fws(s: str) -> str:
 _FWS_TABLE = {ord(c): None for c in " \t\r\n"}
 
 
-# -09 §8 tag-list syntax, checked over the whole field (follow-up
+# -11 §8 tag-list syntax, checked over the whole field (follow-up
 # review F.1). FWS is any WSP, with each CRLF followed by WSP; written so it
 # cannot be split ambiguously (no backtracking blow-up on a bad field).
 _FWS_RE = r"[ \t]*(?:\r\n[ \t]+)*"
@@ -549,14 +582,14 @@ _TAG_SPEC = re.compile(
     rf"{_FWS_RE}[A-Za-z][A-Za-z0-9_]*{_FWS_RE}={_FWS_RE}"
     rf"(?:{_X_TAG_CHAR}(?:{_FWS_RE}{_X_TAG_CHAR})*)?{_FWS_RE}")
 _EMPTY_SPEC = re.compile(_FWS_RE)
-# §3.6 selector (labels joined by '.'); §10.9 sig-name and §9.3 hash-name.
+# §3.7 selector (labels joined by '.'); §10.9 sig-name and §9.3 hash-name.
 # No FWS inside either: "rsa- sha256" is not normalised to a known name.
 _SELECTOR_RE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 _NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _tag_list_ok(value: str) -> bool:
-    """draft -09 §8 tag-list: tag-specs separated by ';', with an optional
+    """draft -11 §8 tag-list: tag-specs separated by ';', with an optional
     ';' after the last one.  So every fragment but a final one must be a
     well-formed tag-spec: an empty fragment (";;", or a leading ';') is a
     syntax error, as is a junk fragment, a bad tag name or a NUL/DEL/8-bit
@@ -571,7 +604,7 @@ def _tag_list_ok(value: str) -> bool:
 
 
 def split_groups(value: str) -> list[list[str]] | None:
-    """-09 §9.3 hash-any / §10.9 sig-any: groups separated by "|", each a
+    """-11 §9.3 hash-any / §10.9 sig-any: groups separated by "|", each a
     list of items separated by "," ("," binds tighter).  FWS is allowed on
     either side of both, so items keep their own WSP for the caller to
     trim.  None if any member is empty (a leading, trailing or doubled "|"
@@ -589,7 +622,7 @@ _B64STRING_RE = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 
 
 def _b64string_ok(val: str) -> bool:
-    """-09 §2.14 base64string grammar: non-empty, FWS inside ignored.  The
+    """-11 §2.14 base64string grammar: non-empty, FWS inside ignored.  The
     padding is checked with the values (_mi_content_error), as before."""
     return _B64STRING_RE.fullmatch(_strip_fws(val)) is not None
 
@@ -637,10 +670,10 @@ def _mi_syntax_ok(value: str) -> bool:
 
 
 def _sig_flags(sig_hdr: str) -> list[str]:
-    """Return the f= flag list of a DKIM2-Signature header (-09 §10.10).
+    """Return the f= flag list of a DKIM2-Signature header (-11 §10.10).
 
     -07 removed donotmodify and donotexplode.  "exploded" is information
-    for the receiver, except that -09 §14.2 makes it a PERMERROR at i=1."""
+    for the receiver, except that -11 §14.2 makes it a PERMERROR at i=1."""
     f = _extract_tag(_get_header_value(sig_hdr), "f")
     return [x.strip() for x in f.split(",") if x.strip()] if f else []
 
@@ -689,14 +722,14 @@ def _malformed_recipe_error(m_val) -> str:
 
 
 def parse_hash_groups(h_tag: str) -> list[list[tuple[str, str, str]]]:
-    """Parse a -09 §9.3 h= value into "|" groups of "," lists of
+    """Parse a -11 §9.3 h= value into "|" groups of "," lists of
     (alg, header_hash, body_hash) triples (malformed items left out: the
     syntax check reports them).
 
-    Hash names are case-sensitive (-09 §2.14, %s"sha256" in §9.3), so
+    Hash names are case-sensitive (-11 §2.14, %s"sha256" in §9.3), so
     "SHA256" is an algorithm we have not implemented.
 
-    Per -09 §2.12, folding whitespace may appear inside a base64 string
+    Per -11 §2.12, folding whitespace may appear inside a base64 string
     (or around the colons) and MUST be ignored when the value is used, so
     every field is run through _strip_fws rather than a bare .strip().
     """
@@ -723,7 +756,7 @@ def verify_message_instance(mi_hdr: str, headers: list[bytes], body: bytes,
     Returns a list of errors (empty = success).
 
     With headers_only set, the message being checked has no body -- as with the
-    returned original in a DSN's text/rfc822-headers part (-09 §16.4) --
+    returned original in a DSN's text/rfc822-headers part (-11 §16.4) --
     so only the header hash is compared and body is ignored.
     """
     return check_message_instance(
@@ -731,13 +764,11 @@ def verify_message_instance(mi_hdr: str, headers: list[bytes], body: bytes,
         lambda alg: compute_body_hash(body, alg), headers_only)
 
 
-def _recipe_field_errors(value: str, m_val, null_ok: bool = False) -> list[str]:
+def _recipe_field_errors(value: str, m_val) -> list[str]:
     """The §14.2 errors of a Message-Instance's r= on its own: base64 that
     does not decode ("syntax error"), JSON that does not parse or breaks the
     §5 schema ("contains invalid JSON"), a bad step ("recipe <path> is
-    invalid"), then -- unless null_ok -- a null body Recipe ("has a null
-    recipe", -09 §13, §14.2, contract E2: right after that instance's own
-    Recipe checks).  Message-independent: a Recipe that does not fit the
+    invalid").  Message-independent: a Recipe that does not fit the
     message is found where it is applied."""
     errors = []
     r_tag = _extract_tag(value, "r")
@@ -778,21 +809,15 @@ def _recipe_field_errors(value: str, m_val, null_ok: bool = False) -> list[str]:
                     errors.append(_malformed_recipe_error(m_val) if e.path is None
                                   else f"PERMERROR: Message-Instance m={m_val} "
                                        f"recipe {e.path} is invalid")
-                else:
-                    if (not null_ok and isinstance(recipes, dict)
-                            and "b" in recipes and recipes["b"] is None):
-                        errors.append(f"PERMERROR: Message-Instance m={m_val} "
-                                      f"has a null recipe")
     return errors
 
 
-def _mi_content_error(mi_hdr: str, null_ok: bool = False) -> str | None:
+def _mi_content_error(mi_hdr: str) -> str | None:
     """Contract C9 §14.2 content: the first thing wrong with one
     Message-Instance on its own, or None.  In order: its tag-list syntax
-    (-09 §8, §9.3: whole-field syntax, a tag given twice in any case),
+    (-11 §8, §9.3: whole-field syntax, a tag given twice in any case),
     missing tags, the hash values' base64, a duplicate hash algorithm, then
-    its Recipe, then a null body Recipe (contract E2) unless null_ok (a
-    signer's own unsigned instance).
+    its Recipe.
     Checked for every instance, whether or not the chain walk reaches it."""
     value = _get_header_value(mi_hdr)
     m_val = _extract_tag(value, "m")
@@ -812,7 +837,7 @@ def _mi_content_error(mi_hdr: str, null_ok: bool = False) -> str | None:
     if any(_b64decode_strict(h) is None or _b64decode_strict(b) is None
            for alg, h, b in sets):
         return syntax
-    # -09 §9.3: an algorithm MUST NOT be present more than once, anywhere
+    # -11 §9.3: an algorithm MUST NOT be present more than once, anywhere
     # in the tag (contract D2).  An algorithm we have not implemented is
     # not an error here: it is a PERMERROR hash-set in the §14.7 walk (D4).
     algs = [alg for alg, _, _ in sets]
@@ -823,7 +848,7 @@ def _mi_content_error(mi_hdr: str, null_ok: bool = False) -> str | None:
     # kept distinct: a bad base64 value never reaches JSON parsing (a plain
     # syntax error), while a JSON parse or schema failure is "contains
     # invalid JSON".
-    errors = _recipe_field_errors(value, m_val, null_ok)
+    errors = _recipe_field_errors(value, m_val)
     if errors:
         return errors[0]
 
@@ -831,7 +856,7 @@ def _mi_content_error(mi_hdr: str, null_ok: bool = False) -> str | None:
 
 
 def _all_state(states: list[str]) -> str:
-    """-09 §14.6 step 6 / §14.7 step 4: a "," list (sig-all, hash-all)."""
+    """-11 §14.6 step 6 / §14.7 step 4: a "," list (sig-all, hash-all)."""
     if all(s == "pass" for s in states):
         return "pass"
     if all(s == "temperror" for s in states if s != "pass"):
@@ -840,7 +865,7 @@ def _all_state(states: list[str]) -> str:
 
 
 def _any_state(states: list[str]) -> str:
-    """-09 §14.6 step 7 / §14.7 step 5: the "|" groups (sig-any, hash-any)."""
+    """-11 §14.6 step 7 / §14.7 step 5: the "|" groups (sig-any, hash-any)."""
     for s in ("pass", "temperror", "fail"):
         if s in states:
             return s
@@ -865,7 +890,7 @@ def _combine(groups: list[list[tuple[str, str | None]]],
 
 def _mi_hash_errors(mi_hdr: str, header_hash, body_hash,
                     headers_only: bool = False) -> list[str]:
-    """-09 §14.7 for one instance whose content is sound (_mi_content_error),
+    """-11 §14.7 for one instance whose content is sound (_mi_content_error),
     as contract D4 combines it: each hash-set is PASS if its header and body
     hashes both match, FAIL if either does not (the header named first), and
     PERMERROR if we have not implemented its algorithm; then the "," lists
@@ -910,9 +935,9 @@ MAX_SIGNATURES = 8
 
 
 def _check_signature_duplicates(sig_items, i_val) -> list[str]:
-    """-09 §10.9 rules for one DKIM2-Signature s= tag, across the whole tag
+    """-11 §10.9 rules for one DKIM2-Signature s= tag, across the whole tag
     (contract D2): a Selector MUST NOT appear more than once (compared
-    without regard to case: a Selector is a Domain, §3.6), then the local
+    without regard to case: a Selector is a Domain, §3.7), then the local
     limit of MAX_SIGNATURES items."""
     errors = []
     selectors = [sel.lower() for sel, _, _ in sig_items]
@@ -924,22 +949,23 @@ def _check_signature_duplicates(sig_items, i_val) -> list[str]:
     return errors
 
 
-# -09 §14.3 timestamp limits, in seconds.
+# -11 §14.3 timestamp limits, in seconds.
 MAX_AGE = 14 * 24 * 3600
 MAX_FUTURE = 24 * 3600
 
-# Implemented signature algorithms (-09 §3) -> the k= key type they need.
-# ML-DSA-44 (§3.4) is deferred (contract D8): "mldsa44", like the old
+# Implemented signature algorithms (-11 §3) -> the k= key type they need.
+# ML-DSA-44 (§3.5) is deferred (contract D8): "mldsa44", like the old
 # "mldsa44-ed25519-sha512" and any other name, is an algorithm we have not
 # implemented, a PERMERROR item (§14.6 step 4) that a "|" group can
 # override.  Names are case-sensitive (§2.14).
-SIG_ALGS = {"rsa-sha256": "rsa", "ed25519-sha256": "ed25519"}
+SIG_ALGS = {"rsa-sha256": "rsa", "ed25519-sha256": "ed25519",
+            "nistp384-sha384": "nistp384"}
 
 
 def _blank_signature_values(sig_hdr: str) -> str:
     """The incomplete (signed) form of a DKIM2-Signature header: every s=
     item's signature value removed, everything else byte-for-byte -- the
-    selectors, algorithm names and every ':' ',' '|' stay (-09 §12.8)."""
+    selectors, algorithm names and every ':' ',' '|' stay (-11 §12.8)."""
     colon = sig_hdr.find(":")
     parts = sig_hdr[colon + 1:].split(";")
     for idx, part in enumerate(parts):
@@ -979,7 +1005,7 @@ def _sig_items(s_tag: str) -> list[list[str]]:
 def _sig_content_error(sig_hdr: str) -> str | None:
     """Contract C9 §14.2 content: the first thing wrong with one
     DKIM2-Signature on its own, or None.  In order: its tag-list syntax
-    (-09 §8, §10.9: whole-field syntax, a tag given twice in any case),
+    (-11 §8, §10.9: whole-field syntax, a tag given twice in any case),
     missing or unexpected tags (§10), the values' own syntax (t=, mf=/rt=,
     the s= signature values), an "exploded" flag at i=1 (§14.2, contract
     E6), the n= length, then a duplicate or excess Selector (§10.9).  Every
@@ -991,7 +1017,7 @@ def _sig_content_error(sig_hdr: str) -> str | None:
     if not _sig_syntax_ok(value) or len(set(names)) != len(names):
         return syntax
 
-    # -09 §10: i= m= t= d= s= MUST be present; plus either nd= or both
+    # -11 §10: i= m= t= d= s= MUST be present; plus either nd= or both
     # mf= and rt= (and nd= excludes mf=/rt=).
     tags = {n: _extract_tag(value, n)
             for n in ("i", "m", "t", "d", "s", "nd", "mf", "rt")}
@@ -1016,7 +1042,7 @@ def _sig_content_error(sig_hdr: str) -> str | None:
     if any(len(it) != 3 or not _b64decode_strict(it[2]) for it in items):
         return syntax
 
-    # -09 §12.5, §14.2 (contract E6): the first signature never carries
+    # -11 §12.5, §14.2 (contract E6): the first signature never carries
     # "exploded", anywhere in its f= list.
     if i_val == "1" and "exploded" in _sig_flags(sig_hdr):
         return "PERMERROR: DKIM2-Signature i=1 has an exploded flag"
@@ -1034,7 +1060,7 @@ def _sig_content_error(sig_hdr: str) -> str | None:
         return (f"PERMERROR: DKIM2-Signature i={i_val} has more than "
                 f"{MAX_RECIPIENTS} recipients")
 
-    # -09 §10.9: the duplicate-selector check, then the local item limit.
+    # -11 §10.9: the duplicate-selector check, then the local item limit.
     dup_errors = _check_signature_duplicates(items, i_val)
     return dup_errors[0] if dup_errors else None
 
@@ -1062,7 +1088,7 @@ def verify_dkim2_signature(sig_hdr: str, mi_headers: list[str],
     i_val = _extract_tag(value, "i")
     d_val = _extract_tag(value, "d")
 
-    # -09 §14.3: not Fully Verified if t= is more than 14 days before now,
+    # -11 §14.3: not Fully Verified if t= is more than 14 days before now,
     # or more than one day after it.  After every §14.2 check of this field
     # and before any key lookup (contract C9: §14 section order).
     t_val = _extract_tag(value, "t")
@@ -1096,15 +1122,14 @@ def verify_dkim2_signature(sig_hdr: str, mi_headers: list[str],
 
     canon = [canonicalize_sig_header(h) for h in ordered]
     data = b"".join(canon)
-    digest = hashlib.sha256(data).digest()
 
-    # -09 §14.5 and §14.6 as one step (contract D3, amending C9): every
+    # -11 §14.5 and §14.6 as one step (contract D3, amending C9): every
     # sig-set, in s= order, gets its own result -- its key, then its
     # signature -- and then the "," lists and "|" groups are combined.  No
     # item is skipped, so the result does not depend on the order.
     who = f"DKIM2-Signature i={i_val}"
     groups = [[_sig_item_result(who, d_val, sel, alg, _b64decode_strict(val),
-                                digest, dns_data)
+                                data, dns_data)
                for sel, alg, val in group]
               for group in _sig_groups(_extract_tag(value, "s"))]
     err = _combine(groups, f"FAIL: {who} no group of signatures passed")
@@ -1112,8 +1137,8 @@ def verify_dkim2_signature(sig_hdr: str, mi_headers: list[str],
 
 
 def _sig_item_result(who: str, d_val: str, selector: str, algorithm: str,
-                     sig_bytes: bytes, digest: bytes, dns_data):
-    """(state, error) for one sig-set (-09 §14.6 steps 3-4, contract D3):
+                     sig_bytes: bytes, data: bytes, dns_data):
+    """(state, error) for one sig-set (-11 §14.6 steps 3-4, contract D3):
     an algorithm we have not implemented is a PERMERROR, and no key is
     fetched for it; a key that cannot be fetched or used gives its §14.5
     error; then PASS or FAIL on the signature itself."""
@@ -1130,10 +1155,20 @@ def _sig_item_result(who: str, d_val: str, selector: str, algorithm: str,
     if SIG_ALGS[algorithm] != key_type:
         return "permerror", f"PERMERROR: {who} public key {selector} algorithm mismatch"
     try:
-        if key_type == "ed25519":
-            public_key.verify(sig_bytes, digest)
+        if key_type == "nistp384":
+            # r || s, 48 octets each (-11 §3.4), not the ASN.1 DER the
+            # library takes.
+            if sig_bytes is None or len(sig_bytes) != 96:
+                raise ValueError("not a 96-octet signature")
+            der = utils.encode_dss_signature(
+                int.from_bytes(sig_bytes[:48], "big"),
+                int.from_bytes(sig_bytes[48:], "big"))
+            public_key.verify(der, data, ec.ECDSA(hashes.SHA384()))
+        elif key_type == "ed25519":
+            public_key.verify(sig_bytes, hashlib.sha256(data).digest())
         else:
-            public_key.verify(sig_bytes, digest, padding.PKCS1v15(),
+            public_key.verify(sig_bytes, hashlib.sha256(data).digest(),
+                              padding.PKCS1v15(),
                               utils.Prehashed(hashes.SHA256()))
     except Exception:
         return "fail", f"FAIL: {who} selector {selector} incorrect signature"
@@ -1143,24 +1178,32 @@ def _sig_item_result(who: str, d_val: str, selector: str, algorithm: str,
 @dataclass
 class VerifyResult:
     ok: bool                      # True iff verification passed
-    status: str                   # 'pass', 'fail', 'permerror', 'temperror', 'none'
+    status: str                   # 'pass', 'localpass', 'fail', 'permerror',
+                                  # 'temperror', 'none'
     failing_i: int | None         # i= of the signature that failed, None on pass
     domain: str | None            # d= of the failing/passing signature
     message: str                  # one-line human-readable summary
     errors: list[str] = field(default_factory=list)  # all error detail strings
     # Deprecated (-09, contract E2): true exactly when status is 'pass',
-    # except with headers_only (no body checked on purpose).  A null body
-    # Recipe is now a PERMERROR, so a pass always checked everything.
+    # except with headers_only (no body checked on purpose).
     fully_verified: bool = False
+    # When everything else verifies (-11 §13.1): each instance with a Null
+    # Recipe that a signature covers, ascending, as (m, the d= of the
+    # signature that first covered it).  The status is 'localpass' if the
+    # verifier accepts every one of those domains, else 'permerror' (§14.2)
+    # with null_refused the lowest (m, domain) it does not accept.  ok is
+    # False for both: only a pass is Fully Verified.
+    null_recipes: list[tuple[int, str]] = field(default_factory=list)
+    null_refused: tuple[int, str] | None = None
 
 
-# -09 §14.2 (contract E1): the result for a message with no DKIM2 fields.
+# -11 §14.2 (contract E1): the result for a message with no DKIM2 fields.
 NONE_MESSAGE = "NONE: No DKIM2 header fields found"
 
 
 def _classify_status(errors: list[str]) -> str:
     """The result status for collected errors: the state the first error
-    declares (-09 §14.1, every error is "<STATE>: <text>")."""
+    declares (-11 §14.1, every error is "<STATE>: <text>")."""
     if not errors:
         return 'pass'
     e = errors[0]
@@ -1180,7 +1223,7 @@ def _extract_failing_i(errors: list[str]) -> int | None:
     return None
 
 
-# Contract C9: the -09 §14 section each error string from the signature
+# Contract C9: the -11 §14 section each error string from the signature
 # checks belongs to (§14.3 to §14.8; the §14.2 content of every signature
 # has passed before any of them run).  §14.5 and §14.6 are one step per
 # signature since -08 (contract D3 amends C9), ranked as "5".
@@ -1190,7 +1233,8 @@ _C9_SECTIONS = (
                    r"| mf= and d= do not match$| (?:MAIL FROM|RCPT TO) .* did not match$")),
     (8, re.compile(r" matching From is not authentic$| From \S+ forbids subdomain "
                    r"signing$| From has more than one address$| From uses a domain "
-                   r"literal$| policy for \S+ unavailable$| multiple records for \S+ policy$")),
+                   r"literal$| policy for \S+ unavailable$| multiple records for \S+ policy$"
+                   r"| From header field is unchanged$")),
     (5, re.compile(r"^TEMPERROR: | public key | selector \S+ (?:incorrect signature"
                    r"|algorithm unknown)$| no group of signatures passed$")),
 )
@@ -1253,6 +1297,8 @@ class _Options:
     walk: str = "plan"
     walk_trace: list | None = None
     policy_source: object = None
+    accept_localpass: object = ()
+    accept_any_localpass: bool = False
 
 
 @dataclass
@@ -1317,7 +1363,7 @@ def _duplicate_number_error(field: str, tag: str, numbers: list[int]) -> str | N
 
 def _structure_error(mi_headers: list[str], sig_headers: list[str],
                      o: _Options) -> str | None:
-    """-09 §14.2 structure: what the field names and their m=/i= numbers
+    """-11 §14.2 structure: what the field names and their m=/i= numbers
     alone decide, in contract C9's fixed sequence (a..h), so every verifier
     names the same fault first.  a..e decide which fields are in the chain
     at all, so they come before the gaps and the coverage (f..h) worked out
@@ -1365,7 +1411,7 @@ def _structure_error(mi_headers: list[str], sig_headers: list[str],
     if err:
         return err
 
-    # f: -09 §9.1, every instance from m=1 up to the highest there is, or
+    # f: -11 §9.1, every instance from m=1 up to the highest there is, or
     # the highest the top signature covers (one naming an absent instance
     # is the same gap).
     top_m = (_get_mi_from_sig(max(sig_headers, key=_get_seq_from_sig)) or 0
@@ -1413,19 +1459,14 @@ def _check_headers(headers: list[bytes], o: _Options):
     if err:
         return _permerror(err)
     if not sig_headers and not mi_headers:
-        # -09 §14.2 (contract E1): no DKIM2 header fields at all is NONE,
+        # -11 §14.2 (contract E1): no DKIM2 header fields at all is NONE,
         # with no error.  Nothing else is.
         return VerifyResult(ok=False, status='none', failing_i=None, domain=None,
                             message=NONE_MESSAGE, errors=[])
 
-    # -09 §14.2 content, by ascending m=.  A null body Recipe is a PERMERROR
-    # (contract E2), except, for an outbound signer (allow_unsigned_mi), in
-    # an instance no signature covers yet: this hop's own null, about to be
-    # signed over.
-    signed = max((_get_mi_from_sig(h) or 0 for h in sig_headers), default=0)
+    # -11 §14.2 content, by ascending m=.
     content = [e for e in (
-        _mi_content_error(h, o.allow_unsigned_mi
-                          and _get_version_from_mi(h) > signed)
+        _mi_content_error(h)
         for h in sorted(mi_headers, key=_get_version_from_mi)) if e]
     if content:
         return VerifyResult(ok=False, status='permerror', failing_i=None,
@@ -1444,7 +1485,7 @@ def _check_headers(headers: list[bytes], o: _Options):
 
 
 def _envelope_errors(top_sig: str, o: _Options) -> list[str]:
-    """-09 §14.4: the top signature's nd= and its mf=/rt= against the
+    """-11 §14.4: the top signature's nd= and its mf=/rt= against the
     envelope, in the order C4 walks them.
 
     Local policy: the top (highest-i=) DKIM2-Signature MUST NOT carry nd=.
@@ -1488,7 +1529,7 @@ def _signature_errors(ctx: _Context, mi_by_version: dict[int, str],
     if content or not sig_by_seq:
         return content
 
-    # -09 §7.1, §14.4: the envelope, then the Chain of Custody
+    # -11 §7.1, §14.4: the envelope, then the Chain of Custody
     errors = _envelope_errors(ctx.top_sig, o) + _chain_custody_errors(sig_by_seq)
     for idx, sig_hdr in enumerate(sig_by_seq):
         errs = verify_dkim2_signature(sig_hdr, ctx.mi_headers, sig_by_seq[:idx],
@@ -1497,7 +1538,7 @@ def _signature_errors(ctx: _Context, mi_by_version: dict[int, str],
         if not errs and o.verbose:
             print(f"  DKIM2-Signature i={_get_seq_from_sig(sig_hdr)}: OK",
                   file=sys.stderr)
-    # -09 §11, §14.8: every From the chain shows is Authentic.  A Domain
+    # -11 §11, §14.8: every From the chain shows is Authentic.  A Domain
     # Policy Record is looked up only for a message with no error so far
     # (contract E3.2: the first error wins, so it could not matter).
     errors.extend(_from_authentic_errors(
@@ -1513,7 +1554,67 @@ def _result(ctx: _Context, errors: list[str], o: _Options) -> VerifyResult:
     result = _make_result(errors, top_sig_i, top_domain)
     if o.headers_only:
         result.fully_verified = False
-    return result
+    nulls = null_recipe_signers(ctx.mi_headers, ctx.sig_headers) if result.ok else []
+    if not nulls:
+        return result
+    listed = {_localpass_domain(d) for d in o.accept_localpass}
+    refused = [] if o.accept_any_localpass else [
+        n for n in nulls if _localpass_domain(n[1]) not in listed]
+    if refused:
+        # -11 §14.2: a Null Recipe this receiver does not accept.
+        error = f"PERMERROR: Message-Instance m={refused[0][0]} has a null recipe"
+        return VerifyResult(
+            ok=False, status='permerror', failing_i=None, domain=None,
+            message=error, errors=[error], null_recipes=nulls,
+            null_refused=refused[0])
+    return VerifyResult(
+        ok=False, status='localpass', failing_i=None, domain=top_domain,
+        message=f"Message-Instance m={nulls[0][0]} has a null recipe",
+        errors=[], null_recipes=nulls)
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                             "abcdefghijklmnopqrstuvwxyz")
+
+
+def _accept_list(domains) -> tuple:
+    """accept_localpass as a tuple of domains.  A lone string is refused:
+    iterating it would list its characters."""
+    if isinstance(domains, (str, bytes)):
+        raise TypeError("accept_localpass must be a list of domains")
+    return tuple(domains)
+
+
+def _localpass_domain(domain: str) -> str:
+    """The form two domains are compared in for the accept list: ASCII case
+    and one trailing dot ignored.  A listed domain does not cover its
+    subdomains."""
+    domain = domain.translate(_ASCII_LOWER)
+    return domain[:-1] if domain.endswith(".") else domain
+
+
+def null_recipe_signers(mi_headers: list[str],
+                        sig_headers: list[str]) -> list[tuple[int, str]]:
+    """(m, domain) for each Message-Instance with a Null Recipe that a
+    DKIM2-Signature covers, ascending: the domain is the d= of the lowest
+    i= signature whose m= is at least that m=, the hop that answers for the
+    instance (-11 §11 picks the signature for a changed From the same
+    way)."""
+    sigs = sorted(sig_headers, key=_get_seq_from_sig)
+    out = []
+    for mi_hdr in sorted(mi_headers, key=_get_version_from_mi):
+        m = _get_version_from_mi(mi_hdr)
+        try:
+            recipes = decode_recipes(mi_hdr)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(recipes, dict) or "b" not in recipes or recipes["b"] is not None:
+            continue
+        for sig in sigs:
+            if (_get_mi_from_sig(sig) or 0) >= m:
+                out.append((m, (_extract_tag(_get_header_value(sig), "d") or "").strip()))
+                break
+    return out
 
 
 def _verify_simple(ctx: _Context, body: bytes, o: _Options) -> VerifyResult:
@@ -1597,7 +1698,7 @@ def _walk_order(ctx: _Context):
 
 def _walk_errors(ctx: _Context, walk, o: _Options,
                  mi_by_version: dict[int, str], versions: list[int]):
-    """-09 §14.7, the chain walk: each instance from the top down, checked
+    """-11 §14.7, the chain walk: each instance from the top down, checked
     against the message as `walk` says it was then, and its Recipes undone
     to give the one below.  Returns (errors in walk order, the m= below
     which bodies were not checked or None).  A lower instance is rebuilt
@@ -1605,7 +1706,7 @@ def _walk_errors(ctx: _Context, walk, o: _Options,
     errors = []
     verbose = o.verbose
 
-    # -09 §5.2: once an instance's body Recipe is null the previous body
+    # -11 §5.2: once an instance's body Recipe is null the previous body
     # cannot be recreated, so every lower instance is checked on its header
     # hash only (header Recipes are mandatory, so header history still is).
     body_unchecked_below = None
@@ -1622,7 +1723,7 @@ def _walk_errors(ctx: _Context, walk, o: _Options,
             o.walk_trace.append(
                 (version,) + walk.digests(version, body_unchecked_below is None))
         if errs:
-            # Every error names its own m= (-09 §14.2, §14.7).
+            # Every error names its own m= (-11 §14.2, §14.7).
             errors.extend(errs)
         elif verbose:
             print(f"  MI v={version} hashes: OK", file=sys.stderr)
@@ -1632,7 +1733,7 @@ def _walk_errors(ctx: _Context, walk, o: _Options,
         # Every r= decodes and keeps the §5 schema (_mi_content_error has
         # passed), so what can still go wrong is a Recipe that does not fit
         # the message: a "c" range past the items present.  That is reported
-        # as invalid JSON (-09 §14.2: it breaks the schema), ranked here, after
+        # as invalid JSON (-11 §14.2: it breaks the schema), ranked here, after
         # this instance's own hashes.  The reconstruction stops: the lower
         # instances cannot be checked against a state we could not rebuild.
         try:
@@ -1648,7 +1749,7 @@ def _walk_errors(ctx: _Context, walk, o: _Options,
             if verbose:
                 print(f"  Malformed Recipe in m={version}: {e}", file=sys.stderr)
 
-        # draft -09 §5.1: a present "h" that is JSON null (the null header
+        # draft -11 §5.1: a present "h" that is JSON null (the null header
         # Recipe) is not allowed; validate_recipes() has already refused it.
         if null_h:
             _malformed("null header Recipe")
@@ -1694,8 +1795,7 @@ def _verify_chain(ctx: _Context, walk, o: _Options) -> VerifyResult:
     result = _result(ctx, errors, o)
     if result.ok and body_unchecked_below is not None:
         # Only an outbound signer (allow_unsigned_mi) gets here: its own
-        # unsigned null, which every verifier will report as a PERMERROR
-        # (contract E2), is signed over regardless.
+        # unsigned null is signed over, whatever a verifier makes of it.
         result.message += (f" (body not checked below m={body_unchecked_below}: "
                            f"unsigned null body Recipe)")
     return result
@@ -1733,12 +1833,15 @@ class MessageVerifier:
                  allow_unsigned_mi: bool = False,
                  walk: str = "plan",
                  walk_trace: list | None = None,
-                 policy_source=None):
+                 policy_source=None,
+                 accept_localpass=(),
+                 accept_any_localpass: bool = False):
         if walk not in ("plan", "undo"):
             raise ValueError(f"walk must be 'plan' or 'undo', not {walk!r}")
         self.o = _Options(dns_data, full_chain, verbose, skip_timestamp_check,
                           mail_from, rcpt_to, headers_only, allow_unsigned_mi,
-                          walk, walk_trace, policy_source)
+                          walk, walk_trace, policy_source,
+                          _accept_list(accept_localpass), accept_any_localpass)
         self._held_cr = False       # a CR that may be the start of a CRLF
         self._head = bytearray()    # normalised header block, until it ends
         self._result = None         # settled by the header fields alone
@@ -1866,7 +1969,9 @@ def verify_message(source: "Source", dns_data, full_chain: bool = False,
                    allow_unsigned_mi: bool = False,
                    walk: str = "plan",
                    walk_trace: list | None = None,
-                   policy_source=None) -> "VerifyResult":
+                   policy_source=None,
+                   accept_localpass=(),
+                   accept_any_localpass: bool = False) -> "VerifyResult":
     """Verify all DKIM2 signatures in a message.
 
     dns_data is a dns.json dict or a live key source (dkim2dns.LiveDNS).
@@ -1882,7 +1987,7 @@ def verify_message(source: "Source", dns_data, full_chain: bool = False,
     every instance the walk checks.
 
     If headers_only is True the message has no body, as with the returned
-    original in a DSN's text/rfc822-headers part (-09 §16.4). Signatures
+    original in a DSN's text/rfc822-headers part (-11 §16.4). Signatures
     and the chain are checked as usual, but of the Message-Instance content
     check only the top instance's header hash can be, so only that is --
     nothing further down the chain can be undone without a body to undo into,
@@ -1893,7 +1998,7 @@ def verify_message(source: "Source", dns_data, full_chain: bool = False,
     instance the caller is about to sign.  It is still checked against the
     content and undone like any other; every signature must still verify.
 
-    The Domain Policy Record (-09 §3.8) an upward Authentic From match
+    The Domain Policy Record (-11 §3.9) an upward Authentic From match
     needs is looked up through the same source as the keys: dns.json's
     "_domainkey" entry under the From domain, or a live TXT lookup of
     _domainkey.<domain>.  policy_source, if given, replaces that: a
@@ -1902,15 +2007,26 @@ def verify_message(source: "Source", dns_data, full_chain: bool = False,
     for none, and raising dkim2dns.DNSTempError for a temporary failure.
     The filtering, counting and parsing (contract E3.2) are done here.
 
+    accept_localpass lists the domains whose Null Recipes this receiver
+    accepts (-11 §13.1).  A message that verifies and has a Null Recipe
+    under a signature is a localpass when every domain that set one is
+    listed, else a PERMERROR naming the lowest instance whose domain is not
+    (-11 §14.2; VerifyResult.null_refused has the instance and domain).
+    accept_any_localpass accepts every domain: for a report tool or DSN
+    handling, which have no policy of their own.
+
     Returns a VerifyResult (ok=True on success).
     """
+    accept_localpass = _accept_list(accept_localpass)
     o = _Options(dns_data, full_chain, verbose, skip_timestamp_check,
                  mail_from, rcpt_to, headers_only, allow_unsigned_mi,
-                 walk, walk_trace, policy_source)
+                 walk, walk_trace, policy_source,
+                 accept_localpass, accept_any_localpass)
     if full_chain and not headers_only and walk == "plan":
         v = MessageVerifier(dns_data, full_chain, verbose, skip_timestamp_check,
                             mail_from, rcpt_to, headers_only, allow_unsigned_mi,
-                            walk, walk_trace, policy_source)
+                            walk, walk_trace, policy_source,
+                            accept_localpass, accept_any_localpass)
         for chunk in _chunks(source):
             v.feed(chunk)
         return v.close()
@@ -1931,7 +2047,7 @@ def verify_message(source: "Source", dns_data, full_chain: bool = False,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Verify DKIM2 signatures (draft-ietf-dkim-dkim2-spec-09)")
+        description="Verify DKIM2 signatures (draft-ietf-dkim-dkim2-spec-11)")
     parser.add_argument("message", help="Path to signed email file (- for stdin)")
     parser.add_argument("--dns-json",
                         help="Path to dns.json with public keys (default: "
@@ -1951,6 +2067,13 @@ def main():
     parser.add_argument("--ignore-timestamps", "--skip-timestamp-check",
                         dest="skip_timestamp_check", action="store_true",
                         help="Disable the §14.3 timestamp (14-day/future) check")
+    parser.add_argument("--accept-localpass", action="append", default=[],
+                        metavar="DOMAIN",
+                        help="accept a Null Recipe set by this d= "
+                             "(repeatable).  A message that verifies and has "
+                             "Null Recipes is a localpass (exit 0) when every "
+                             "one was set by a listed d=, else a PERMERROR "
+                             "(-11 §13.1, §14.2)")
     parser.add_argument("--mail-from",
                         help="Envelope MAIL FROM to check against the top "
                              "signature's mf= tag")
@@ -1978,9 +2101,10 @@ def main():
                             verbose=args.verbose,
                             skip_timestamp_check=args.skip_timestamp_check,
                             mail_from=args.mail_from,
-                            rcpt_to=args.rcpt_to)
+                            rcpt_to=args.rcpt_to,
+                            accept_localpass=args.accept_localpass)
 
-    if args.verbose or not result.ok:
+    if args.verbose or (not result.ok and result.status != "localpass"):
         headers, _ = parse_message(raw)
         sig_headers = extract_sig_headers(headers)
         mi_headers = extract_mi_headers(headers)
@@ -2003,6 +2127,9 @@ def main():
     if result.status == "none":
         print(result.message)
         sys.exit(1)
+    if result.status == "localpass":
+        print(f"localpass ({result.message})")
+        sys.exit(0)
     if not result.ok:
         print("")
         if result.errors:

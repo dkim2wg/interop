@@ -1,7 +1,7 @@
 # DKIM2 for stock Mailman on Postfix
 
-- **Spec:** draft-ietf-dkim-dkim2-spec-09 (the status line below describes
-  the -06 deployment until the -09 one is in)
+- **Spec:** draft-ietf-dkim-dkim2-spec-11 (Mail::DKIM2 0.38 is the first
+  release for -11; the status line below describes an earlier deployment)
 - **Audience:** a Postfix operator who runs Mailman 3 as released (3.3.8 or
   3.3.10, no patches, no plugins) and wants DKIM2 on some lists only
 - **Status (2026-10-14):** the dkim2.com host runs this route for two
@@ -49,21 +49,21 @@ A post to a DKIM2 list arrives, and the **wrap milter**:
    meaningful only to this host. Any `X-DKIM2-Snapshot` a post arrives with
    is removed first;
 6. says how the chain verified in an `X-DKIM2-Arrival` header (`pass`,
-   `none`, `fail`, `permerror` or `temperror`), which is likewise removed
+   `localpass`, `none`, `fail`, `permerror` or `temperror`), which is likewise removed
    from anything that arrives with one.
 
 Mailman then does what it always does: subject prefix, `List-*` headers,
 footer. Each copy goes back to Postfix, and the **signing milter**
 finds the snapshot by that token, removes both headers, compares the copy
-with the snapshot, records Mailman's changes as one
-more `Message-Instance`, and adds a `DKIM2-Signature` for your list
+with the snapshot, records the wrap and Mailman's changes as one
+`Message-Instance` in place of the wrap milter's, and adds a `DKIM2-Signature` for your list
 domain. The snapshot is its proof that the post's chain verified on
 arrival, so it does not verify the sender's signatures again; a copy whose
-`X-DKIM2-Arrival` is not `pass` or `none` is not signed at all. A receiver that verifies DKIM2 can undo each step back to what the
+`X-DKIM2-Arrival` is not `pass`, `localpass` or `none` is not signed at all. (The wrap milter gives `localpass` only for a null body Recipe from a domain in its `--accept-localpass`.) A receiver that verifies DKIM2 can undo each step back to what the
 sender signed. A post from a sender that does not sign DKIM2 has no
 signature for those instances to build on, so its copy leaves with a single
 `Message-Instance`, `m=1`, whose Recipes go straight back to the post as it
-arrived, wrap and From rewrite included (-09 §12.1 lets the first instance
+arrived, wrap and From rewrite included (-11 §12.1 lets the first instance
 record the changes made as a message enters DKIM2).
 
 A receiving verifier that gets `dkim2=pass` knows which hops handled the
@@ -78,8 +78,9 @@ Mailman adds a list header or footer one of three ways:
 - to a **single-part `text/plain`** post, by pasting it into the text. It
   decodes the body, adds the footer and encodes it again, often as base64.
   Every line of the body changes, and the only honest record of that is a
-  "null" body Recipe: the original body cannot be recovered, and under -09
-  that is a PERMERROR at every verifier.
+  "null" body Recipe: the original body cannot be recovered, and under -11
+  a verifier reports that as a PERMERROR unless the receiver has listed
+  your list domain (then `localpass`).
 - to a **`multipart/mixed`** post, as an extra part. The original parts are
   untouched.
 - to anything else (a text and HTML post, say), by wrapping it in a
@@ -94,21 +95,25 @@ part, as they already do for HTML mail. The Recipe for the list's changes
 is a handful of lines plus "copy the body", whatever the post's charset or
 encoding.
 
-The wrap is its own `Message-Instance`, marked
-`X-DKIM2-Info: ... action=wrap-single-part;`, and Mailman's changes are the
-next one, so a post from a DKIM2-signing sender reaches subscribers with
-three: `m=1` (the sender), `m=2` (the wrap), `m=3` (the list). Paste a copy
-into <https://dkim2.com/validate/> to see each step undone on its own. A
-post from a sender that does not sign DKIM2 reaches them with one, `m=1`:
-the signing milter folds the arrival stamp, the wrap and the list's
-changes into it (`X-DKIM2-Info: ... action=restarted-unsigned-mi=m=1,m=2;`).
+The wrap milter records the wrap as a `Message-Instance` of its own, marked
+`X-DKIM2-Info: ... action=wrap-single-part;`. The signing milter replaces it
+with one instance for the wrap and Mailman's changes together: a body
+change and the From change that has to come with it must be in the same
+`Message-Instance` (-11 §11.2). A post from a DKIM2-signing sender reaches
+subscribers with two: `m=1` (the sender) and `m=2` (the list host,
+`X-DKIM2-Info: ... action=restarted-unsigned-mi=m=2;`). A post from a
+sender that does not sign DKIM2 reaches them with one, `m=1`, for the
+arrival stamp, the wrap and the list's changes
+(`X-DKIM2-Info: ... action=restarted-unsigned-mi=m=1,m=2;`).
 
 ## 3. Keys, DNS and Mail::DKIM2
 
 As in the list-host guide, [step 2 (prerequisites)](dkim2-postfix-list-host-guide.md#2-prerequisites),
 [step 3 (keys and DNS)](dkim2-postfix-list-host-guide.md#3-keys-and-dns) and
 [step 4 (install Mail::DKIM2)](dkim2-postfix-list-host-guide.md#4-install-maildkim2).
-You need Mail::DKIM2 0.29 or later (the first for -09; 0.23 was the first
+You need Mail::DKIM2 0.38 or later (the first for -11, whose signing milter
+sends one instance for the wrap and the list's changes; 0.29 was the first
+for -09; 0.23 was the first
 for -08, whose signing milter sends a plain post's copy with a single `m=1`;
 0.20 was the first with `--wrap-single-part`)
 and Sendmail::PMilter 1.28 or later:
@@ -146,7 +151,8 @@ finds the wrapped post. The sockets are
 `unix:var/run/dkim2-milter-wrap.sock` and `unix:var/run/dkim2-milter-out.sock`.
 
 A list that rewrites bodies itself gets a null body Recipe (section 9),
-which the signing milter signs and every verifier then gives PERMERROR.
+which the signing milter signs. A verifier then reports a PERMERROR, or
+`localpass` where the receiver has listed your list domain.
 `--allow-null-body-recipe` is deprecated and does nothing; drop it from an
 older unit. The signing milter adds nothing at all
 to mail from a sender it has no key for, beyond removing instances no
@@ -300,7 +306,7 @@ systemctl restart mailman3
 
 Nothing else changes in Mailman's code. One per-list setting is needed on
 every DKIM2 list since -08: From must be Authentic for the list's signature
-(-09 §11), and stock Mailman cannot rewrite From in code, so have its DMARC
+(-11 §11), and stock Mailman cannot rewrite From in code, so have its DMARC
 mitigation do it on every post:
 
 ```bash
@@ -318,9 +324,11 @@ milter refuses to originate a copy whose From is not in the list domain
 (`From header field is not Authentic for d=...`) and the copy goes out
 unsigned. With it, the copy's single `m=1` carries the munged From and its
 Recipe the author's original From, so `i=1` verifies.
-A DKIM2-signed post whose From the list leaves alone stays Authentic for
-the sender's `i=1` and is signed either way; a munged From on it is
-Authentic for the list's own signature.
+A DKIM2-signed post needs it as well: a hop that changes the body has to
+change From in the same `Message-Instance` (-11 §11.2), and without it the
+milter refuses the copy with
+`550 5.7.1 not signing: Message-Instance m=2 From header field is unchanged`.
+The munged From is Authentic for the list's own signature.
 
 The munged From is the list's posting address, so it is Authentic only if
 that address's domain is equal to, or a subdomain of, the domain the
@@ -376,8 +384,9 @@ From a plain sender: one `Message-Instance`, `m=1`, beside an
 stamp and the wrap it replaced), and one `DKIM2-Signature` with `i=1`,
 `m=1` and your domain in `d=`; undoing `m=1` gives the post as it arrived,
 author's From and all. From a DKIM2-signing sender: the sender's `m=1` and
-`i=1`, then `m=2` (the wrap, beside an `X-DKIM2-Info` with
-`action=wrap-single-part`), `m=3` (the list) and your `i=2`.
+`i=1`, then one `m=2` for the wrap and the list's changes (beside an
+`X-DKIM2-Info` with `action=restarted-unsigned-mi=m=2`, the wrap instance
+it replaced) and your `i=2`.
 
 ```bash
 dkim2verify copy.eml
@@ -405,11 +414,12 @@ Then post to a list that is not in the maps: its copies carry no
   (`mime_delete.recast_multipart`), before the footer is added, so the
   footer is pasted inline after all. Stripping attachments or converting
   HTML rewrites the body anyway. Either way the list's instance has a null
-  body Recipe. The outbound milter signs it, but under -09 every verifier
-  gives it `PERMERROR: Message-Instance m=2 has a null recipe`. Turn
+  body Recipe. The outbound milter signs it, and under -11 a verifier
+  gives it `permerror (PERMERROR: Message-Instance m=2 has a null recipe)`
+  unless the receiver has listed your list domain. Turn
   content filtering off on a DKIM2 list.
 - **Posts from senders that do not sign DKIM2 (-08 on).** The list's
-  signature is the first (`i=1`), so (-09 §11, -07 contract C5) the From of the
+  signature is the first (`i=1`), so (-11 §11, -07 contract C5) the From of the
   copy's `m=1` must be Authentic for the list domain. The copy carries a
   single `m=1` with the munged From (section 6), and the author's From is
   only in its Recipe, which C5 never checks. Without `munge_from` the
@@ -418,7 +428,7 @@ Then post to a list that is not in the maps: its copies carry no
   over `m=2`, is also valid under the corrected C5, which checks the From
   as it was when each signature was made; the single `m=1` is simply
   shorter.)
-- **The `exploded` flag** (-09 §12.5: a hop that sends copies of a message
+- **The `exploded` flag** (-11 §12.5: a hop that sends copies of a message
   to more than one address sets `f=exploded` on its signature). Stock
   Mailman does not ask for it, as the patched Mailman and Sympa do with
   `X-DKIM2-Exploded: yes`, so the signing milter goes by `List-Id`: every
@@ -440,3 +450,4 @@ Then post to a list that is not in the maps: its copies carry no
 | Copies fail with a body-hash mismatch at some hosts | 8bit converted to 7bit after signing | `disable_mime_output_conversion = yes` |
 | Every subscriber's address in `rt=` | Many recipients per transaction | `max_recipients: 1` |
 | `550 5.7.1 From header field is not Authentic for d=...` bounces, or `matching From is not authentic` downstream | The list does not rewrite From | `dmarc_mitigate_action: munge_from` and `dmarc_mitigate_unconditionally: true` (section 6) |
+| `550 5.7.1 not signing: Message-Instance m=2 From header field is unchanged` bounces on DKIM2-signed posts | The list adds its footer and keeps the author's From | As above |

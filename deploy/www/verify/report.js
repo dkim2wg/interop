@@ -37,14 +37,26 @@ function uStepLines(rec) {
   return lines;
 }
 
-// The colour class for a state: TEMPERROR (try again later) in amber,
-// FAIL and PERMERROR in red.
-const stateClass = (s) => ({ pass: 'pass', none: 'none', temperror: 'warn', 'not-checked': 'notchecked' })[s] || 'fail';
+// The colour class for a state: TEMPERROR (try again later) and LOCALPASS
+// (verifies, but an earlier body cannot be checked) in amber, FAIL and
+// PERMERROR in red.
+const stateClass = (s) => ({ pass: 'pass', none: 'none', temperror: 'warn', localpass: 'warn', 'not-checked': 'notchecked' })[s] || 'fail';
+
+// §13.1, §14.1: what a localpass means, naming the lowest instance with a
+// Null Recipe and the domain that set each one.
+function localpassNote(rep) {
+  const nulls = rep.nullRecipes || [];
+  if (!nulls.length) return rep.summary;
+  const by = [...new Set(nulls.map((n) => n.domain))].join(', ');
+  return 'Local pass: verifies, but Message-Instance m=' + nulls[0].m + ' has a Null Recipe (set by ' + by
+    + '), so the earlier body cannot be checked.';
+}
 
 export function renderReport(rep, out) {
   out.replaceChildren();
   out.appendChild(el('p', 'verdict ' + stateClass(rep.overall || 'none'), 'Overall: ' + (rep.overall || 'none')));
-  if (rep.summary) out.appendChild(el('p', 'muted', rep.summary));
+  const summary = rep.overall === 'localpass' ? localpassNote(rep) : rep.summary;
+  if (summary) out.appendChild(el('p', 'muted', summary));
   (rep.levels || []).forEach((lvl) => {
     const cls = stateClass(lvl.result);
     const card = el('div', 'card ' + cls);

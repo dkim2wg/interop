@@ -1,7 +1,7 @@
-// DKIM2 verification orchestrator per draft-ietf-dkim-dkim2-spec-09 §13/§14. Built from spec.
+// DKIM2 verification orchestrator per draft-ietf-dkim-dkim2-spec-11 §13/§14. Built from spec.
 import { parseMessage, collectLevels, parseTagList, parseHashSets, MAX_CHAIN_LENGTH, MAX_FIELD_LENGTH, MAX_RECIPIENTS, BASE64, trimWsp } from './parse.js';
 import { canonBody, canonHeaderHash, isUnsignedHeader, signingInput } from './canon.js';
-import { sha256Bytes, sha256B64, verifyRsa, verifyEd25519, HASH_ALGS, hashB64 } from './crypto.js';
+import { sha256Bytes, sha256B64, verifyRsa, verifyEd25519, verifyP384, HASH_ALGS, hashB64 } from './crypto.js';
 import { fetchKey as dohFetchKey, fetchPolicy as dohFetchPolicy, evaluatePolicy, keyName, DEFINITIVE_KEY_ERRORS } from './doh.js';
 import { decodeRecipe, recipeErrorText, bodyToLines, linesToBody, applyRecipe, applyHeaderRecipe, validateBodyRecipe, validateRecipeSteps } from './recipes.js';
 import { b64ToBytes, b64ToString, bytesToBinary, binaryToBytes, textToBinary } from './b64.js';
@@ -67,11 +67,13 @@ function parseSigSets(sValue) {
   return out;
 }
 
-// §3.2/§3.3: the implemented signature algorithms, exactly as written
-// (§10.9). -08's mldsa44 is not among them (contract D8: no library in
-// most of our languages, the browser included), nor is the old
-// mldsa44-ed25519-sha512: an item naming either is "algorithm unknown".
-const SUPPORTED_ALGS = new Set(['rsa-sha256', 'ed25519-sha256']);
+// §3.2-§3.4: the implemented signature algorithms, exactly as written
+// (§10.9), each with the key type (k=) it needs. -08's mldsa44 is not among
+// them (contract D8: no library in most of our languages, the browser
+// included), nor is the old mldsa44-ed25519-sha512: an item naming either
+// is "algorithm unknown".
+const KEY_TYPE = { 'rsa-sha256': 'rsa', 'ed25519-sha256': 'ed25519', 'nistp384-sha384': 'nistp384' };
+const SUPPORTED_ALGS = new Set(Object.keys(KEY_TYPE));
 // The most items an s= may hold: a local limit (contract D3), since every
 // one can cost a DNS lookup and a verification.
 const MAX_SIGNATURES = 8;
@@ -84,7 +86,7 @@ function rawTagValue(tag) {
 
 // §10.9 duplicate/limit rules for one DKIM2-Signature s= tag: a Selector
 // MUST NOT appear more than once anywhere in s=, whatever the groups,
-// compared case-insensitively (a Selector is a Domain, §3.6). -08 allows any
+// compared case-insensitively (a Selector is a Domain, §3.7). -08 allows any
 // number of signatures with one algorithm, each with its own Selector; the
 // local limit is MAX_SIGNATURES items in all (contract D3), checked after
 // the duplicates. items is the parsed LIST of {selector} sig-sets (never a
@@ -115,7 +117,7 @@ function displayText(bin) {
   return displayDecoder.decode(binaryToBytes(bin));
 }
 
-// -09 §11, §14.8 (contract E3.1 steps 1-2): what the From fields of one
+// §11, §14.8 (-09 contract E3.1 steps 1-2): what the From fields of one
 // message state hold. 'many' for more than one From field, or a value with
 // a "," outside quoted strings and comments (a list of addresses, or a
 // group holding more than one); 'none' for no From field, a value over
@@ -149,7 +151,7 @@ function fromMailbox(values) {
   return a ? { domain: a } : 'none';
 }
 
-// -09 §14.8 (contract E3.1) for one (signature i, From values) pair,
+// §14.8 (-09 contract E3.1) for one (signature i, From values) pair,
 // without DNS: { text } for the FAIL that is the pair's result; null when
 // the From is Authentic by the downward match (From domain relaxed-matches
 // d=, From domain Parameter1); or { policy: dom } when only the upward
@@ -166,7 +168,7 @@ function fromCheck(values, d, i) {
   return { policy: mb.domain };
 }
 
-// -09 §14.8 (contract E3.1 step 5): the error a Domain Policy Record
+// §14.8 (-09 contract E3.1 step 5): the error a Domain Policy Record
 // outcome ('open', 'strict', 'multiple', 'temperror') gives the pair of
 // signature i and the From domain dom, or null for 'open'.
 function policyError(outcome, i, dom) {
@@ -205,6 +207,21 @@ function fromChecks(chain, instances, signatures, sigNums, maxM) {
     if (!due || !chain.has(m)) continue;
     const res = fromCheck(chain.headerValues(m, 'from'), sigDomain(signatures[i]), i);
     if (res) out.set(i, res);
+  }
+  return out;
+}
+
+// §11.2: the instances from m=2 up whose Recipe has a Body Recipe that is
+// not the Null Recipe and no header Recipe for From, ascending. Every
+// Recipe has already been decoded once without error.
+function bodyChangedFromKept(instances, maxM) {
+  const out = [];
+  for (let k = 2; k <= maxM; k++) {
+    if (!('r' in instances[k].map)) continue;
+    const rec = decodeRecipe(instances[k].map.r);
+    if (!('b' in rec) || rec.b === null) continue;
+    if (rec.h && Object.keys(rec.h).some((n) => n.toLowerCase() === 'from')) continue;
+    out.push(k);
   }
   return out;
 }
@@ -252,6 +269,10 @@ function duplicateTag(tags) {
 // stream gives) or a string (pasted text, taken as UTF-8). Either way the
 // verifier works on octets: the header fields as binary strings, one code
 // unit per byte (see b64.js), and the body as the octets themselves.
+// opts.acceptLocalPass: the domains whose Null Recipes this receiver accepts
+// (§13.1); one set by any other domain is a PERMERROR (§14.2).
+// opts.acceptAnyLocalPass: true accepts a Null Recipe from every domain, for
+// a report tool that has no policy of its own.
 export async function verifyMessage(raw, opts = {}) {
   let octets;
   if (raw instanceof Uint8Array) octets = raw;
@@ -267,7 +288,7 @@ async function verifyOnce(raw, opts = {}) {
   const fields = collectLevels(headers);
   const { instances, signatures } = fields;
 
-  // -09 §14.2 (contract E1): no DKIM2 header fields at all is NONE, and
+  // §14.2 (-09 contract E1): no DKIM2 header fields at all is NONE, and
   // nothing else is. Not an error: there is nothing to verify.
   if (!fields.miFields.length && !fields.sigFields.length) {
     return { overall: 'none', fullyVerified: false, summary: 'No DKIM2 header fields found', errors: [], levels: [] };
@@ -291,7 +312,7 @@ async function verifyOnce(raw, opts = {}) {
   const miNums = Object.keys(instances).map(Number).sort((a, b) => a - b);
   const sigNums = Object.keys(signatures).map(Number).sort((a, b) => a - b);
 
-  // Contract C9: the checks run in -09 §14 order, the Message-Instances
+  // Contract C9: the checks run in §14 order, the Message-Instances
   // (walk included) before the signatures, and the first error found is the
   // PRIMARY one: its state is the result. Later errors may be listed after
   // it, but no key is used unless the Message-Instances, walk included,
@@ -319,6 +340,9 @@ async function verifyOnce(raw, opts = {}) {
   const miLevels = {};
   const hashSets = {};
   const miErrors = [];
+  // Every m with a Null Recipe, ascending. Some signature covers each one
+  // (structureError), so none of them leaves the message a pass (§14.1).
+  const nulls = [];
   for (const m of miNums) {
     const mi = instances[m];
     const level = miLevels[m] = {
@@ -330,11 +354,11 @@ async function verifyOnce(raw, opts = {}) {
     };
     const { sets, error, recipe, nullRecipe } = instanceContent(mi, m);
     hashSets[m] = sets;
+    if (nullRecipe) nulls.push(m);
     if (error) {
       level.result = 'permerror';
       level.detail = error;
       miErrors.push(error);
-      if (nullRecipe && m >= 2) level.undo = 'unrecoverable';
       // A Recipe that cannot be undone: the state below it cannot be
       // recreated either.
       if (recipe && m >= 2) {
@@ -359,8 +383,6 @@ async function verifyOnce(raw, opts = {}) {
   // as the reference (opts.undoWalk). Both give the same answers.
   const chain = (!opts.undoWalk && planChain(headers, body, instances, maxM, lines))
     || undoChain(headers, body, instances, maxM);
-  // A null body Recipe has already ended the verification (-09 §14.2,
-  // contract E2), so the walk never meets one.
   const { undoBroken, undoBrokenReason } = chain;
 
   // --- §14.7 the chain walk, top down ------------------------------------
@@ -368,7 +390,8 @@ async function verifyOnce(raw, opts = {}) {
   // that fails is primary. Within one instance: its hash-sets combined as
   // -08 §14.7 says (contract D4), each set's header hash before its body
   // hash; then its Recipe applied to the message (a "c" range past the
-  // end), which only the walk can find.
+  // end), which only the walk can find. Below a Null Recipe there is no
+  // body to hash: the header hashes alone are checked (§13.1).
   const walkErrors = [];
   for (let m = maxM; m >= 1; m--) {
     const mi = instances[m];
@@ -383,7 +406,7 @@ async function verifyOnce(raw, opts = {}) {
     level.result = 'pass';
     let err;
     try {
-      err = await checkHashes(chain, m, hashSets[m], level);
+      err = await checkHashes(chain, m, hashSets[m], level, chain.noBody(m));
     } catch (e) {
       err = `PERMERROR: Message-Instance m=${m} hash computation error`;
     }
@@ -394,7 +417,7 @@ async function verifyOnce(raw, opts = {}) {
         level.undo = 'failed';
         applyErr = `PERMERROR: Message-Instance m=${m} ${undoBrokenReason}`;
       } else {
-        level.undo = 'clean';
+        level.undo = nulls.includes(m) ? 'unrecoverable' : 'clean';
       }
     } else if ('r' in mi.map) {
       // §12.1: the bottom instance MAY carry Recipes too ("if it is wished
@@ -509,7 +532,7 @@ async function verifyOnce(raw, opts = {}) {
   const errors = [...walkErrors, ...primaryFirst([...new Set(found)])];
   if (errors.length) return failed(errors, levelList());
 
-  // -09 §3.8, §14.8 (contract E3.1 step 5, E3.2): a From that only the
+  // §3.9, §14.8 (contract E3.1 step 5, E3.2): a From that only the
   // upward match makes Authentic (d= below the From domain) is Authentic
   // unless the From domain's Domain Policy Record says otherwise. Looked
   // up only now, when everything else has passed (first error wins), never
@@ -518,16 +541,19 @@ async function verifyOnce(raw, opts = {}) {
   const policyFetch = opts.fetchPolicy
     || ((dom) => dohFetchPolicy(dom, { fetch: opts.dohFetch, dohUrl: opts.dohUrl }));
   const policies = new Map();
-  for (const i of sigNums) {
-    const from = froms.get(i);
-    if (!from || !from.policy) continue;
-    const dom = from.policy;
+  const policyOutcome = async (dom) => {
     if (!policies.has(dom)) {
       let outcome;
       try { outcome = evaluatePolicy((await policyFetch(dom)) || []); } catch (e) { outcome = 'temperror'; }
       policies.set(dom, outcome);
     }
-    const text = policyError(policies.get(dom), i, dom);
+    return policies.get(dom);
+  };
+  for (const i of sigNums) {
+    const from = froms.get(i);
+    if (!from || !from.policy) continue;
+    const dom = from.policy;
+    const text = policyError(await policyOutcome(dom), i, dom);
     const level = sigLevels[i];
     level.from = { ok: !text, detail: text || `Authentic: d= is below ${dom}, and its policy allows that` };
     if (text) {
@@ -536,13 +562,66 @@ async function verifyOnce(raw, opts = {}) {
     }
   }
 
-  // -09 §13 (contract E2): fullyVerified is deprecated; it is true exactly
-  // for a pass (a null body Recipe is a PERMERROR now).
+  // §11.2, §14.8: an instance that changes the body and keeps From needs a
+  // From that is Authentic for the signature that first covers it. After
+  // every other check; signatures by ascending i=, instances by ascending
+  // m= within each.
+  const kept = bodyChangedFromKept(instances, maxM);
+  let below = 1;
+  for (const i of sigNums) {
+    const top = sigLevels[i].m;
+    for (const k of kept) {
+      if (k <= below || k > top) continue;
+      const res = fromCheck(chain.headerValues(k, 'from'), sigDomain(signatures[i]), i);
+      if (!res) continue;
+      const unchanged = `PERMERROR: Message-Instance m=${k} From header field is unchanged`;
+      let text = unchanged;
+      if (res.policy) {
+        const outcome = await policyOutcome(res.policy);
+        if (outcome === 'open') continue;
+        if (outcome === 'temperror') text = policyError(outcome, i, res.policy);
+      }
+      const level = text === unchanged ? miLevels[k] : sigLevels[i];
+      Object.assign(level, { result: stateOf(text), detail: text });
+      return failed([text], levelList());
+    }
+    below = Math.max(below, top);
+  }
+
+  // §13.1, §14.1, §14.2: every check passed, and a Null Recipe hides an
+  // earlier body. nullRecipes lists each with the domain that set it, the
+  // d= of the lowest signature that covers it. All of those domains
+  // accepted: localpass, naming the lowest instance. Otherwise PERMERROR,
+  // naming the lowest instance whose domain is not accepted
+  // (refusedNullRecipe).
+  if (nulls.length) {
+    const text = (m) => `Message-Instance m=${m} has a null recipe`;
+    const nullRecipes = nulls.map((m) => ({ m, domain: signatures[sigNums.find((i) => sigLevels[i].m >= m)].map.d }));
+    const accept = new Set((opts.acceptLocalPass || []).map(listedDomain));
+    const refused = opts.acceptAnyLocalPass ? [] : nullRecipes.filter((n) => !accept.has(listedDomain(n.domain)));
+    for (const m of nulls) Object.assign(miLevels[m], { result: 'localpass', detail: text(m) });
+    for (const { m } of refused) Object.assign(miLevels[m], { result: 'permerror', detail: 'PERMERROR: ' + text(m) });
+    if (refused.length) {
+      return { ...failed(['PERMERROR: ' + text(refused[0].m)], levelList()), nullRecipes, refusedNullRecipe: refused[0] };
+    }
+    return {
+      overall: 'localpass', fullyVerified: false, summary: text(nulls[0]), errors: [],
+      nullRecipes, levels: levelList(),
+    };
+  }
+
+  // fullyVerified is true exactly for a pass (§13).
   return {
     overall: 'pass', fullyVerified: true,
     summary: `i=1..${maxI} verified; Message-Instance m=1..${maxM} intact`,
     errors: [], levels: levelList(),
   };
+}
+
+// A domain as the accept-localpass list compares it: exact, with ASCII case
+// and one trailing dot ignored; a subdomain or a parent never matches.
+function listedDomain(domain) {
+  return String(domain).replace(/\.$/, '').replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 // The report for a message that did not verify: errors in C9 order (the
@@ -598,11 +677,10 @@ function structureError(fields, miNums, sigNums) {
 // fragment that is not a well-formed tag, a tag given twice, an h= hash-set
 // that is not name:digest:digest with base64 digests, or an empty "|" or
 // "," member, §9.3), then its missing tags, then a duplicate hash algorithm
-// anywhere in h=, then its Recipe (the whole document, then each step,
-// then a null "b": -09 §14.2, contract E2), whether or not the chain walk
-// reaches it. Returns { sets } (the parsed h= hash-sets) or { error } (the
-// PERMERROR text; recipe: it is the Recipe's; nullRecipe: it is a null
-// body Recipe).
+// anywhere in h=, then its Recipe (the whole document, then each step),
+// whether or not the chain walk reaches it. Returns { sets, nullRecipe }
+// (the parsed h= hash-sets; whether its Recipe is a Null Recipe, "b": null)
+// or { error } (the PERMERROR text; recipe: it is the Recipe's).
 function instanceContent(mi, m) {
   const who = `PERMERROR: Message-Instance m=${m}`;
   const hTag = mi.tags.find((t) => t.tag === 'h');
@@ -622,9 +700,7 @@ function instanceContent(mi, m) {
     } catch (e) {
       return { error: `${who} ${recipeErrorText(e)}`, recipe: true };
     }
-    // A null body Recipe: the body below cannot be checked, which -09
-    // makes a PERMERROR, whatever lies below it (none at m=1 included).
-    if (rec.b === null) return { error: `${who} has a null recipe`, nullRecipe: true };
+    if (rec.b === null) return { sets, nullRecipe: true };
   }
   return { sets };
 }
@@ -663,7 +739,7 @@ function signatureContentError(s, i) {
   // algorithm (contract D3). Syntax, so before the duplicates (C9), as for
   // the hashes of h=.
   if (!s.sets || s.sets.some((ss) => !BASE64.test(ss.sig))) return `${who} syntax error`;
-  // -09 §12.5, §14.2: the very first signature MUST NOT carry the exploded
+  // §12.5, §14.2: the very first signature MUST NOT carry the exploded
   // flag (f= is a "," list; parseTagList has removed its WSP). A header
   // well-formedness check, so before any key is fetched.
   if (i === 1 && 'f' in s.map && s.map.f.split(',').includes('exploded')) return `${who} has an exploded flag`;
@@ -713,7 +789,7 @@ function recipeBreakdown(mi, m, chain, level) {
   }
 }
 
-// Contract C9, from §14.3 on: an error's place in -09 §14 order, as a key
+// Contract C9, from §14.3 on: an error's place in §14 order, as a key
 // compared element by element. §14.3, §14.5/§14.6 (one step since -08,
 // contract D3) and §14.8 (checks made per signature) go lowest i= first.
 // §14.4 goes as C4 walks it: an unexpected top nd=, the envelope, then each
@@ -766,8 +842,9 @@ function combineGroups(items, noGroup) {
 // order is PASS when its header and body hashes both match, FAIL naming the
 // header hash, else the body hash, when one does not, and PERMERROR when
 // its algorithm is not implemented. Every set is checked. Records what it
-// found in level, and returns the instance's error text, or null.
-async function checkHashes(chain, m, sets, level) {
+// found in level, and returns the instance's error text, or null. noBody:
+// the state is below a Null Recipe, so no body hash is compared.
+async function checkHashes(chain, m, sets, level, noBody) {
   const items = [];
   const header = [], bodyRes = [];
   for (const s of sets) {
@@ -784,7 +861,8 @@ async function checkHashes(chain, m, sets, level) {
       bodyRes.push([s.alg, 'not-checked']);
     } else {
       header.push([s.alg, 'match']);
-      if (await chain.bodyHash(m, s.alg) !== s.bodyHash) {
+      if (noBody) bodyRes.push([s.alg, 'not-checked']);
+      else if (await chain.bodyHash(m, s.alg) !== s.bodyHash) {
         state = 'fail';
         text = `FAIL: Message-Instance m=${m} body hash ${s.alg} mismatch`;
         bodyRes.push([s.alg, 'mismatch']);
@@ -844,11 +922,11 @@ async function checkCrypto(sig, i, sigSets, instances, signatures, fetchKey, lev
         const sigBytes = b64ToBytes(ss.sig);
         // §10.9/§14.5: the key must be of the algorithm's type (k= is case
         // significant; an unknown k= is never read as RSA).
-        const want = ss.alg === 'ed25519-sha256' ? 'ed25519' : 'rsa';
-        if (key.k !== want) throw new Error('key-mismatch');
-        const ok = ss.alg === 'ed25519-sha256'
-          ? await verifyEd25519(key.p, sigBytes, inputHash)
-          : await verifyRsa(key.p, sigBytes, inputBytes);
+        if (key.k !== KEY_TYPE[ss.alg]) throw new Error('key-mismatch');
+        let ok;
+        if (ss.alg === 'ed25519-sha256') ok = await verifyEd25519(key.p, sigBytes, inputHash);
+        else if (ss.alg === 'nistp384-sha384') ok = await verifyP384(key.p, sigBytes, inputBytes);
+        else ok = await verifyRsa(key.p, sigBytes, inputBytes);
         state = ok ? 'pass' : 'fail';
         if (!ok) text = `FAIL: ${who} selector ${ss.selector} incorrect signature`;
         shown = ok ? 'pass' : 'incorrect signature';

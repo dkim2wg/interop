@@ -232,7 +232,7 @@ def test_empty_p_is_revoked():
     assert r.status == "permerror"
 
 
-# -09 §3.7 (contract E4): a record whose first tag is v= with a value other
+# -11 §3.8 (contract E4): a record whose first tag is v= with a value other
 # than DKIM1 (case-sensitive) is not a key record at all: discarded before
 # counting, so on its own the key does not exist.
 @pytest.mark.parametrize("rec", [
@@ -450,7 +450,7 @@ def test_e_short_rsa_key_is_permerror_even_if_other_verifies():
                   [("sel1", "rsa-sha256", "SIGN:sel1"), ("sel2", "rsa-sha256", "SIGN:sel2")],
                   [("sel2", "rsa-sha256", "SIGN:sel2"), ("sel1", "rsa-sha256", "SIGN:sel1")]):
         r = verify(make(items), dns)
-        # -09 §3.2, §14.6 (contract E5): "too short".
+        # -11 §3.2, §14.6 (contract E5): "too short".
         assert r.message == "PERMERROR: DKIM2-Signature i=1 public key sel2 too short", (items, r)
         assert r.status == "permerror"
 

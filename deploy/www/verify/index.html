@@ -22,13 +22,24 @@
        message is wanted, or whether any declared modification was benign.</p>
     <details class="checks">
       <summary>What this verifier checks</summary>
-      <p>Checks follow draft-ietf-dkim-dkim2-spec-09. New in -09:
-       a message whose history includes a null body Recipe
-       (<code>"b": null</code>) is a <code>PERMERROR</code>
-       (<code>has a null recipe</code>), since its earlier body cannot be
-       checked; a message with no DKIM2 header fields at all is
-       <code>NONE</code>. A <code>From:</code> is Authentic when its domain
-       is at or below <code>d=</code>, as before, and now also when
+      <p>Checks follow draft-ietf-dkim-dkim2-spec-11. New in -11:
+       a message that passes every check and whose history includes a Null
+       Recipe (<code>"b": null</code>) is never <code>PASS</code>: its
+       earlier body cannot be checked. A receiver accepts it
+       (<code>LOCALPASS</code>) only when it trusts the domain that set the
+       Null Recipe to change message bodies, and otherwise reports
+       <code>PERMERROR</code> (<code>has a null recipe</code>). This page
+       has no list of trusted domains, so it shows <code>LOCALPASS</code>
+       for a Null Recipe set by any domain and names that domain for you to
+       judge. The header history below a Null Recipe is still checked. A hop that changes the
+       body and records the change must change <code>From:</code> in the
+       same Message-Instance, unless the <code>From:</code> it keeps is
+       Authentic for that hop's <code>d=</code>; otherwise the
+       <code>From header field is unchanged</code>.
+       <code>nistp384-sha384</code> signatures (ECDSA P-384) are verified.
+       Still checked as in -09: a message with no DKIM2 header fields at
+       all is <code>NONE</code>. A <code>From:</code> is Authentic when its
+       domain is at or below <code>d=</code>, and also when
        <code>d=</code> is below the <code>From:</code> domain, unless that
        domain's Domain Policy Record (a <code>v=DKIM1</code> TXT record at
        <code>_domainkey.</code><em>domain</em>) carries

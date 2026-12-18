@@ -1,6 +1,6 @@
 # DKIM2 Operator Guide
 
-- **Spec:** draft-ietf-dkim-dkim2-spec-09, with draft-ietf-dkim-dkim2-dns-03
+- **Spec:** draft-ietf-dkim-dkim2-spec-11, with draft-ietf-dkim-dkim2-dns-04
 - **Audience:** MTA operators and postmasters deploying DKIM2
 - **Installing it:** see the [Postfix mailing-list host guide](dkim2-postfix-list-host-guide.md),
   or [DKIM2 for stock Mailman](dkim2-postfix-stock-mailman-guide.md) for
@@ -71,6 +71,27 @@ Publish as:
 ```
 sel1-rsa._domainkey.yourdomain.com. IN TXT "v=DKIM1; k=rsa; p=<output>"
 ```
+
+**P-384** (`nistp384-sha384`, -11 §3.4; every verifier implements it):
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
+  -out /etc/mail/dkim2/sel1-p384.pem
+chmod 600 /etc/mail/dkim2/sel1-p384.pem
+
+# The public key is the 97-octet uncompressed point (0x04, x, y)
+openssl pkey -in /etc/mail/dkim2/sel1-p384.pem -pubout -outform DER \
+  | tail -c 97 | base64 | tr -d '\n'
+```
+
+Publish as:
+```
+sel1-p384._domainkey.yourdomain.com. IN TXT "v=DKIM1; k=nistp384; p=<output>"
+```
+
+A `k=nistp384` record whose `p=` is not that 97-octet point (a compressed
+point, or the whole DER structure) is a PERMERROR (`public key <s> is
+malformed`).
 
 RSA keys under 1024 bits are refused (`public key <s> too short`). A TXT
 record at the selector name that begins with a `v=` other than `DKIM1` (an
@@ -145,10 +166,10 @@ The `d=` signing domain must be the same as or a parent of the MAIL FROM domain.
 It cannot sign for `sender@other.com`.
 
 For DSN messages (null sender `<>`) there is no MAIL FROM domain, so under
--09 the signing domain must instead match a RCPT TO domain of the hop
+-11 the signing domain must instead match a RCPT TO domain of the hop
 before: a bounce travels back along the chain.
 
-### The `d=` / From relationship (-09 §11, §14.8)
+### The `d=` / From relationship (-11 §11, §14.8)
 
 From must also be Authentic: its domain must be `d=` or a subdomain of it,
 or (since -09) a parent of `d=` whose Domain Policy Record does not say
@@ -165,7 +186,7 @@ From header field is not Authentic for d=yourdomain.example
 In practice: sign your own users' mail only with a domain that covers their
 From addresses, and see "From rewriting" below for lists and forwarders.
 
-### Domain Policy Record (-09 §3.8; dns-03 §6)
+### Domain Policy Record (-11 §3.9; dns-04 §5)
 
 A `d=` below the From domain (`d=mail.example.com` signing for
 `user@example.com`) makes From Authentic unless the From domain forbids it
@@ -213,7 +234,7 @@ When your MTA delivers an inbound message, the DKIM2 verifier needs:
 
 - The full message (headers + body)
 - The SMTP MAIL FROM and RCPT TO from the final delivery session (optional but
-  recommended — enables the -09 §14.4 envelope integrity check)
+  recommended — enables the -11 §14.4 envelope integrity check)
 - Access to DNS for public key lookup
 
 The verifier checks:
@@ -233,7 +254,7 @@ The verifier checks:
 7. If MAIL FROM / RCPT TO are available: the top signature's `mf=` and `rt=` exactly
    match the envelope values
 
-Every failure carries an exact -09 reason, e.g.
+Every failure carries an exact -11 reason, e.g.
 `FAIL: DKIM2-Signature i=1 matching From is not authentic` or
 `FAIL: Message-Instance m=1 header hash sha256 mismatch`, which the milters
 put in the Authentication-Results comment.
@@ -242,20 +263,35 @@ Possible verification outcomes:
 
 | Result | Meaning |
 |--------|---------|
-| `pass` | All signatures verified, chain intact |
+| `pass` | All signatures verified, chain intact, every earlier body can be rebuilt (a Fully Verified DKIM2 Message) |
+| `localpass` | All signatures verified, chain intact, and a hop whose domain is in this receiver's `--accept-localpass` list recorded a null body Recipe under its signature, so the body before that hop cannot be rebuilt (`Message-Instance m=<x> has a null recipe`) |
 | `fail` | Verification completed and the message is not a Fully Verified DKIM2 Message: a bad signature or hash, a broken Chain of Custody, a timestamp out of range, or a From that is not Authentic |
 | `none` | No DKIM2 header fields at all (`NONE: No DKIM2 header fields found`) |
-| `permerror` | Structural problem (missing headers, bad format, no usable key, an algorithm the verifier does not implement, a null body Recipe) |
+| `permerror` | Structural problem (missing headers, bad format, no usable key, an algorithm the verifier does not implement, a body change without a From change, a null body Recipe from a domain that is not in `--accept-localpass`) |
 | `temperror` | Transient failure (key or policy DNS lookup error) |
 
 ### What a result does not tell you
 
 A list that rewrote the body without a Recipe for it records a null body
-Recipe (`"b": null`). Under -09 (§13, §14.2) every verifier reports that as
-`PERMERROR: Message-Instance m=<x> has a null recipe`. (Under -08 it was a
-`pass` flagged "not fully verified".)
+Recipe (`"b": null`). The receiver cannot see what the author sent. Under
+-11 (§13.1, §14.2) a verifier reports a message that otherwise verifies as
+`PERMERROR: Message-Instance m=<x> has a null recipe`, unless you have listed
+the domain that signed the null. List the lists and filters you have an
+arrangement with: `--accept-localpass DOMAIN` (repeatable) on `dkim2-milter`,
+`dkim2sign` and `dkim2verify`, `accept_localpass` in the `DKIM2Verify` and
+`DKIM2Sign` configs (give both the same list). The match is exact: a listed
+domain does not cover its subdomains. A null from a listed domain gives
+`localpass`, with the detail `Message-Instance m=<x> has a null recipe` and
+`dkim2=localpass` in Authentication-Results. A `localpass` is handled as a
+`pass`: `dkim2verify` exits 0, and the milters stamp the message and sign
+over it. The null is checked after every other check, so a bad signature on
+the same message is reported in its place.
 
-Per -09 §14.1, these states report only whether the message reached you without
+The `DKIM2Verify` handler's Authentication-Results gives `header.d` as the
+`d=` of the `i=1` signature. It gives `header.i` only for a failure, as the
+`i=` of the signature at fault (draft-gondwana-dkim2-authres-03).
+
+Per -11 §14.1, these states report only whether the message reached you without
 being modified or replayed in a way the specification disallows.  They say
 nothing about whether the message is wanted, whether it is spam, or whether
 any modification a relay declared in its Recipe was benign.
@@ -300,7 +336,7 @@ Forwarders that do not modify the message can forward as-is; the original chain 
 still verify at the final destination, provided the final SMTP MAIL FROM matches the
 forwarder's domain (which it will if SRS is used correctly).
 
-### From rewriting (-09 §11)
+### From rewriting (-11 §11)
 
 A list host or forwarder that **changes** a message, or **originates** one
 (its hop becomes i=1, e.g. because the post arrived without a DKIM2
@@ -309,6 +345,14 @@ signature), must rewrite From into its own signing domain, typically
 kept in Reply-To. Without that the verifier reports
 `matching From is not authentic` and your own signer refuses to sign. A
 forwarder that passes the message on unchanged leaves From alone.
+
+A hop that changes the body of a DKIM2 message and records the change in a
+body Recipe must change From in the same Message-Instance (-11 §11.2). A
+list that adds a footer and keeps the author's From gets
+`PERMERROR: Message-Instance m=<x> From header field is unchanged` at every
+verifier. Your own signer refuses such a post with the same text. The
+alternative is a null body Recipe, which is a `localpass` at a receiver that
+lists your domain and a PERMERROR at every other receiver.
 
 - **Patched Mailman / Sympa** from this project rewrite From in code on every
   list copy they change.
@@ -323,7 +367,7 @@ forwarder that passes the message on unchanged leaves From alone.
 is only Authentic if the list's posting-address domain is equal to, or a
 subdomain of, the domain the outbound milter signs that list's mail with:
 `list@lists.example.org` signed with `d=lists.example.org` or
-`d=example.org` works. Under -09 `list@example.org` signed with
+`d=example.org` works. Under -11 `list@example.org` signed with
 `d=lists.example.org` works too when the signer lists example.org as a
 parent (see "Domain Policy Record") and example.org does not publish
 `f=strict`. Otherwise the signer refuses every rewritten
@@ -336,7 +380,7 @@ below it`.
 
 A list manager that sends one copy per subscriber also marks each copy with
 `X-DKIM2-Exploded: yes`; the signing milter turns that into `f=exploded` on
-its signature (-09 §12.5) and removes the header. A message with a
+its signature (-11 §12.5) and removes the header. A message with a
 `List-Id` gets the flag without the hint (stock Mailman adds none); a
 first signature never carries it.
 
@@ -346,10 +390,18 @@ milters do with a refused message).
 A **null body Recipe** (`"b": null`: the hop that made the instance
 rewrote the body and could not record how) is not refused when this host
 introduced it: the signer signs over its own unsigned null, so the header
-changes are signed even though the message will PERMERROR downstream, and
-adds `X-DKIM2-Info: ... action=null-body-recipe;`. A null that arrived
-already signed fails upstream verification and is refused like any other
-broken chain. The old `--allow-null-body-recipe` (`dkim2-milter`,
+changes are signed, and
+adds `X-DKIM2-Info: ... action=null-body-recipe;`. Receivers that list
+this host's signing domain then report `localpass`. Every other receiver
+reports `PERMERROR: Message-Instance m=<x> has a null recipe`. A null that arrived
+already signed is a `localpass` upstream chain, and the signer extends it,
+when `--accept-localpass DOMAIN` (`dkim2-milter`, `dkim2sign`;
+`accept_localpass` in the `DKIM2Sign` config) names the `d=` of the
+signature that first covered the null. The match is exact: a listed domain
+does not cover its subdomains. For any other domain the signer refuses with
+`not signing: upstream DKIM2 chain result=permerror (PERMERROR:
+Message-Instance m=<x> has a null recipe), set by <domain>`. `<domain>` is
+the one to add to `--accept-localpass`. The old `--allow-null-body-recipe` (`dkim2-milter`,
 `dkim2sign`) and `allow_null_body_recipe` (`DKIM2Sign`) options are
 deprecated no-ops that warn when set true; remove them from your config.
 A list manager that rewrites bodies (content filtering, DMARC wrap) causes
@@ -364,12 +416,12 @@ Two Perl milters implement this for Postfix: the standalone `dkim2-milter`
 and the `DKIM2Sign`/`DKIM2Verify` handlers for Mail::Milter::Authentication.
 Both take MAIL FROM and RCPT TO from the MTA rather than from the message,
 and both decide whether to sign with the same `Mail::DKIM2::Gate`: a message
-whose upstream chain (a signed null body Recipe included) or
-Message-Instance chain does not check out, or whose From is not Authentic for the signing domain, is refused. What happens
+whose upstream chain (a signed null body Recipe from a domain not listed in `--accept-localpass` included) or
+Message-Instance chain does not check out, whose From is not Authentic for the signing domain, or whose unsigned instance changes the body and keeps From, is refused. What happens
 next depends on whether it already carries an upstream DKIM2-Signature:
 
-- **With one**, the milter rejects it: `550 5.7.1 <reason>` (-09 §12 says it
-  MUST NOT be signed, and §13 that it MUST NOT be sent on as it is). A list host's MTA reports such a reject to the list manager as a
+- **With one**, the milter rejects it: `550 5.7.1 <reason>` (-11 §12 says it
+  MUST NOT be signed, and the next hop's verifier would report the same fault). A list host's MTA reports such a reject to the list manager as a
   bounce for that recipient, so watch for refusals before they bounce-disable
   subscribers; with the patched list managers, which rewrite From, they
   should not happen for list traffic as long as each list's posting address

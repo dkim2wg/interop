@@ -9,11 +9,15 @@ static void usage(const char *prog) {
     fprintf(stderr,
         "Usage: %s <email.eml> [--dns-json <path>] [--mailfrom <addr>] "
         "[--rcptto <addr>]... [--ignore-timestamps] [--undo-walk] "
-        "[--no-prefetch] [-v]\n"
+        "[--no-prefetch] [--accept-localpass DOMAIN]... [-v]\n"
         "  Keys come from live DNS unless --dns-json is given.\n"
         "  --undo-walk    check the Message-Instance chain by rebuilding each\n"
         "                 earlier message (the reference for the planned walk)\n"
-        "  --no-prefetch  look each key up only when it is needed\n", prog);
+        "  --no-prefetch  look each key up only when it is needed\n"
+        "  --accept-localpass DOMAIN  accept a signed null body Recipe set by\n"
+        "                 this domain (repeatable). A message that verifies with\n"
+        "                 every such domain given is a localpass (exit 0); with\n"
+        "                 any other it is a PERMERROR\n", prog);
     exit(1);
 }
 
@@ -28,6 +32,8 @@ int main(int argc, char *argv[]) {
     int verbose = 0;
     int no_timestamp = 0;
     dkim2_verify_opts_t opts = { 0 };
+    char *accept[argc];
+    int n_accept = 0;
 
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--dns-json") == 0 && i + 1 < argc)
@@ -44,6 +50,8 @@ int main(int argc, char *argv[]) {
             opts.undo_walk = 1;
         else if (strcmp(argv[i], "--no-prefetch") == 0)
             opts.no_prefetch = 1;
+        else if (strcmp(argv[i], "--accept-localpass") == 0 && i + 1 < argc)
+            accept[n_accept++] = argv[++i];
         else if (strcmp(argv[i], "--full-chain") == 0)
             ; /* body bytes are always kept; full-chain MI hash walk is automatic */
         else { fprintf(stderr, "Unknown option: %s\n", argv[i]); usage(argv[0]); }
@@ -56,14 +64,18 @@ int main(int argc, char *argv[]) {
     }
 
     rcptto[n_rcpt] = NULL;
+    accept[n_accept] = NULL;
+    opts.accept_localpass = accept;
     dkim2_verify_result_t result = dkim2_verify_message_opts(
         eml_path, mailfrom, n_rcpt > 0 ? rcptto : NULL, no_timestamp, &opts);
 
     /* No DKIM2 header fields: "NONE: No DKIM2 header fields found" (not a
-       pass either). */
-    if (verbose || result.status != DKIM2_OK)
-        fprintf(stderr, "%s\n", result.message);
+       pass either). A localpass (-11 §13.1) is accepted, as a pass is. */
+    int accepted = result.status == DKIM2_OK || result.status == DKIM2_LOCALPASS;
+    if (verbose || !accepted)
+        fprintf(stderr, "%s%s\n", result.status == DKIM2_LOCALPASS ? "LOCALPASS: " : "",
+                result.message);
 
     dkim2_dns_json_free();
-    return (result.status == DKIM2_OK) ? 0 : 1;
+    return accepted ? 0 : 1;
 }

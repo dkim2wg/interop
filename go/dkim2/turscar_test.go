@@ -7,7 +7,7 @@ package dkim2
 //
 // The vectors target spec-02.  Most of their rules (any tag order, single
 // occurrence, FWS, the >=1024-bit key requirement of §3.2) still hold in
-// -09 and apply directly; the vectors -08 reversed are listed in
+// -11 and apply directly; the vectors -08 reversed are listed in
 // turscarKnownDivergence below. A tiny hand-rolled reader
 // pulls the few fields we need so the test needs no external TOML dependency.
 

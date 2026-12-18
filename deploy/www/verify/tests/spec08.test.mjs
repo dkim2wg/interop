@@ -217,7 +217,7 @@ for (const [what, layout, text] of [
   });
 }
 
-// --- D9, as -09 (contract E2) replaces it: fullyVerified ---------------------
+// --- D9, as -09 (contract E2) and -11 replace it: fullyVerified --------------
 
 test('D9/E2: a pass is fully verified', async () => {
   const rep = await verify(await oneHop());
@@ -225,14 +225,18 @@ test('D9/E2: a pass is fully verified', async () => {
   assert.equal(rep.fullyVerified, true);
 });
 
-test('D9/E2: a null body Recipe above m=1 is a PERMERROR now, never a pass', async () => {
+test('D9/E2: a null body Recipe above m=1 is never a pass', async () => {
   const msg = await signChain([
     { fields: FIELDS, body: BODY },
     { fields: FIELDS, body: 'a whole new body\r\n', recipe: { b: null } },
   ], [one({ rt: ['<list@example.com>'] }), { d: 'example.com', m: 2, mf: '<list@example.com>', rt: ['<c@example.net>'] }]);
-  const rep = await verify(msg);
-  assertPrimary(rep, 'permerror', 'PERMERROR: Message-Instance m=2 has a null recipe');
+  const rep = await verify(msg, { acceptLocalPass: ['example.com'] });
+  assert.equal(rep.overall, 'localpass', rep.summary);
+  assert.equal(rep.summary, 'Message-Instance m=2 has a null recipe');
   assert.equal(rep.fullyVerified, false);
+  const refused = await verify(msg);
+  assert.equal(refused.overall, 'permerror', refused.summary);
+  assert.equal(refused.fullyVerified, false);
 });
 
 test('D9: a result that is not a pass is never fully verified', async () => {

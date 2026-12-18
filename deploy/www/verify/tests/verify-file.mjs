@@ -6,15 +6,19 @@
 // the REAL verifier entry point, not a parsing helper called directly.
 //
 // Usage: node tests/verify-file.mjs <path-to-message> [<path-to-dns.json>] [--real-clock]
+//          [--accept-localpass DOMAIN]...
 //   dns.json defaults to the repo root's dns.json (nested
 //   {domain: {"selector._domainkey": [["txt", value]]}} shape -- the same
 //   file util/hash-matrix.sh's other verifiers use).
 //   --real-clock checks the §14.3 timestamps against the real time instead
 //   of "newest t= + 1h" (util/negative-vectors.sh's expired vector).
-// Exits 0 and prints "pass: <summary>" on overall === 'pass'; exits 1
-// otherwise and prints "<overall>: <primary error>" on the first line
-// (contract C9: the primary error is the first "STATE: text" line), then
-// every other error, one per line.
+//   --accept-localpass DOMAIN (repeatable) lists the domains whose Null
+//   Recipes are accepted (§13.1: exact match, ASCII case and one trailing
+//   dot ignored). A Null Recipe set by any other domain is a PERMERROR.
+// Exits 0 and prints "<overall>: <summary>" when overall is 'pass' or
+// 'localpass'; exits 1 otherwise and prints "<overall>: <primary error>" on
+// the first line (contract C9: the primary error is the first "STATE: text"
+// line), then every other error, one per line.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -26,10 +30,15 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..', '..', '..', '..');
 
 const args = process.argv.slice(2);
+const acceptLocalPass = [];
+for (let k; (k = args.indexOf('--accept-localpass')) >= 0;) {
+  const [, domain] = args.splice(k, 2);
+  if (domain !== undefined) acceptLocalPass.push(domain);
+}
 const realClock = args.includes('--real-clock');
 const [msgPath, dnsArg] = args.filter((a) => a !== '--real-clock');
 if (!msgPath) {
-  console.error('usage: node tests/verify-file.mjs <path-to-message> [<path-to-dns.json>] [--real-clock]');
+  console.error('usage: node tests/verify-file.mjs <path-to-message> [<path-to-dns.json>] [--real-clock] [--accept-localpass DOMAIN]...');
   process.exit(2);
 }
 const dnsPath = dnsArg || join(repoRoot, 'dns.json');
@@ -38,7 +47,7 @@ const dnsPath = dnsArg || join(repoRoot, 'dns.json');
 // { domain: { "selector._domainkey": [["txt", value], ...],
 //             "_domainkey": [["txt", value], ...] } }
 // Every TXT record at a name is given, as DNS would, so a key next to a
-// foreign record (-09 §3.7) and the Domain Policy Record (§3.8, at
+// foreign record (§3.8) and the Domain Policy Record (§3.9, at
 // "_domainkey" itself) are judged exactly as the DoH path judges them.
 const dns = JSON.parse(readFileSync(dnsPath, 'utf8'));
 const txts = (domain, name) => (dns[domain.toLowerCase()]?.[name] || [])
@@ -56,7 +65,9 @@ function pickNow(msg) {
 
 // Bytes, not text: the message may carry octets that are not valid UTF-8.
 const msg = new Uint8Array(readFileSync(msgPath));
-const rep = await verifyMessage(msg, { fetchKey, fetchPolicy, now: realClock ? undefined : pickNow(msg) });
+const rep = await verifyMessage(msg, {
+  fetchKey, fetchPolicy, now: realClock ? undefined : pickNow(msg), acceptLocalPass,
+});
 
 if (rep.overall === 'pass' || !rep.errors || !rep.errors.length) {
   console.log(`${rep.overall}: ${rep.summary}`);
@@ -64,4 +75,4 @@ if (rep.overall === 'pass' || !rep.errors || !rep.errors.length) {
   console.log(`${rep.overall}: ${rep.errors[0]}`);
   for (const e of rep.errors.slice(1)) console.log(e);
 }
-process.exit(rep.overall === 'pass' ? 0 : 1);
+process.exit(rep.overall === 'pass' || rep.overall === 'localpass' ? 0 : 1);

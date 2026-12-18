@@ -10,6 +10,12 @@ import (
 
 func gateSign(t *testing.T, in []byte, allowNull bool) ([]byte, error) {
 	t.Helper()
+	return gateSignAccepting(t, in, allowNull, nil)
+}
+
+// gateSignAccepting is gateSign with SignOptions.AcceptLocalPass.
+func gateSignAccepting(t *testing.T, in []byte, allowNull bool, accept []string) ([]byte, error) {
+	t.Helper()
 	key := loadKey(t, "../../keys/sel1._domainkey.test3.dkim2.com.pem")
 	var out bytes.Buffer
 	err := Sign(bytes.NewReader(in), &out, key, SignOptions{
@@ -18,6 +24,7 @@ func gateSign(t *testing.T, in []byte, allowNull bool) ([]byte, error) {
 		Fetcher:             &JSONKeyFetcher{Path: "../../dns.json"},
 		SkipTimestampCheck:  true,
 		AllowNullBodyRecipe: allowNull,
+		AcceptLocalPass:     accept,
 	})
 	return out.Bytes(), err
 }
@@ -75,7 +82,10 @@ func TestGateValidChainSigns(t *testing.T) {
 }
 
 func TestGateUnsignedTopMISigns(t *testing.T) {
-	m := nullHop(t, nullHopBase(t), subjectTag, "new body\r\n", `{"h":{"subject":[{"d":["hello"]}]},"b":[{"d":["body line"]}]}`)
+	list := func(hs []Header) []Header {
+		return setHeader("From", "List <list@test3.dkim2.com>")(subjectTag(hs))
+	}
+	m := nullHop(t, nullHopBase(t), list, "new body\r\n", ownFromRecipe)
 	wantSigned(t, dropTopSig(t, m), false)
 }
 
@@ -100,12 +110,22 @@ func TestGateNullTopSigns(t *testing.T) {
 	wantSigned(t, m, true)
 }
 
-// A null top the upstream domain already signed (i=2, m=2) fails upstream
-// verification, and is refused with or without the option.
-func TestGateSignedNullTopRefused(t *testing.T) {
+const gateLocalPass = "not signing: upstream DKIM2 chain result=permerror: PERMERROR: Message-Instance m=2 has a null recipe, set by test2.dkim2.com"
+
+// A null top the upstream domain already signed (i=2, m=2) is signed over
+// only when AcceptLocalPass lists that domain (§14.2).
+func TestGateSignedNullTopNeedsAcceptLocalPass(t *testing.T) {
 	m := nullHop(t, nullHopBase(t), subjectTag, "new body\r\n", subjRecipe)
-	wantRefused(t, m, false, "PERMERROR: Message-Instance m=2 has a null recipe")
-	wantRefused(t, m, true, "PERMERROR: Message-Instance m=2 has a null recipe")
+	wantRefused(t, m, false, gateLocalPass)
+	wantRefused(t, m, true, gateLocalPass)
+	for _, list := range [][]string{{"dkim2.com"}, {"sub.test2.dkim2.com"}, {"test1.dkim2.com", "test3.dkim2.com"}} {
+		if _, err := gateSignAccepting(t, m, false, list); err == nil || err.Error() != gateLocalPass {
+			t.Errorf("AcceptLocalPass %v: got %v, want %q", list, err, gateLocalPass)
+		}
+	}
+	if _, err := gateSignAccepting(t, m, false, []string{"example.org", "TEST2.dkim2.com."}); err != nil {
+		t.Errorf("AcceptLocalPass lists the domain: %v", err)
+	}
 }
 
 // A signature with m=k covers instances 1..k.  An unsigned null m=2 under an
@@ -124,12 +144,15 @@ func TestGateNullBelowUnsignedTopSigns(t *testing.T) {
 }
 
 // The null m=2 is covered by a valid i=2/m=2; only an ordinary m=3 is
-// unsigned on top of it: the signed null fails upstream verification.
-func TestGateNullBelowSignedRefused(t *testing.T) {
+// unsigned on top of it: the signed Null Recipe needs its domain listed.
+func TestGateNullBelowSignedNeedsAcceptLocalPass(t *testing.T) {
 	m2 := nullHop(t, nullHopBase(t), subjectTag, "new body\r\n", subjRecipe)
 	m := dropTopSig(t, nullHop(t, m2, subjectTag2, "new body\r\n", ordinaryOverNull))
-	wantRefused(t, m, false, "PERMERROR: Message-Instance m=2 has a null recipe")
-	wantRefused(t, m, true, "PERMERROR: Message-Instance m=2 has a null recipe")
+	wantRefused(t, m, false, gateLocalPass)
+	wantRefused(t, m, true, gateLocalPass)
+	if _, err := gateSignAccepting(t, m, false, []string{"test2.dkim2.com"}); err != nil {
+		t.Errorf("AcceptLocalPass lists the domain: %v", err)
+	}
 }
 
 func TestGateForgedNullTopRefusedEvenWithOption(t *testing.T) {

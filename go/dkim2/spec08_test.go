@@ -66,7 +66,7 @@ func TestSpec08D10JSONKeysStrictLowercase(t *testing.T) {
 			t.Errorf("parseMI(%s) = %v, want %q", js, err, invalid)
 		}
 	}
-	// A header Recipe key is a header field name (ftext, -09 §5): one with a
+	// A header Recipe key is a header field name (ftext, §5): one with a
 	// non-ASCII letter, WSP or a colon makes the whole Recipe invalid.
 	for _, js := range []string{
 		`{"h":{"x-É":[{"d":["v"]}]}}`,
@@ -458,10 +458,11 @@ func TestSpec08D11PropagateDomainMatchesTopRt(t *testing.T) {
 	}
 }
 
-// ---- D9: FullyVerified (deprecated by -09, contract E2) ----
+// ---- D9: FullyVerified ----
 
 func TestSpec08D9FullyVerified(t *testing.T) {
 	skip := VerifyOptions{SkipTimestampCheck: true}
+	accept := VerifyOptions{SkipTimestampCheck: true, AcceptLocalPass: []string{"example.org"}}
 	hop1 := must07(t, []byte(spec07Base), "example.com", "a@example.com", []string{"list@lists.example.org"}, "")
 	twoHop := must07(t, revise07(t, hop1, setHeader("Subject", "[list] hello"), "", ""),
 		"example.org", "list@lists.example.org", []string{"sub@example.net"}, "")
@@ -482,7 +483,6 @@ func TestSpec08D9FullyVerified(t *testing.T) {
 		}
 		return fmt.Sprint(fv)
 	}
-	const nullErr = "error: PERMERROR: Message-Instance m=2 has a null recipe"
 	for _, tc := range []struct {
 		name string
 		got  string
@@ -493,13 +493,13 @@ func TestSpec08D9FullyVerified(t *testing.T) {
 		{"two hops", full(VerifyFull(bytes.NewReader(twoHop), spec07Fetcher(t), skip)), "true"},
 		{"two hops, undo walk", full(VerifyFull(bytes.NewReader(twoHop), spec07Fetcher(t),
 			VerifyOptions{SkipTimestampCheck: true, UndoWalk: true})), "true"},
-		// -09: true exactly for a pass.
+		// True exactly for a pass.
 		{"two hops, Verify", full(Verify(bytes.NewReader(twoHop), spec07Fetcher(t), skip)), "true"},
-		// A null body Recipe is no longer a pass at all.
-		{"null body", full(VerifyFull(bytes.NewReader(nullBody), spec07Fetcher(t), skip)), nullErr},
+		// A signed null body Recipe is localpass: not Fully Verified.
+		{"null body", full(VerifyFull(bytes.NewReader(nullBody), spec07Fetcher(t), accept)), "false"},
 		{"null body, undo walk", full(VerifyFull(bytes.NewReader(nullBody), spec07Fetcher(t),
-			VerifyOptions{SkipTimestampCheck: true, UndoWalk: true})), nullErr},
-		{"null body, Verify", full(Verify(bytes.NewReader(nullBody), spec07Fetcher(t), skip)), nullErr},
+			VerifyOptions{SkipTimestampCheck: true, UndoWalk: true, AcceptLocalPass: accept.AcceptLocalPass})), "false"},
+		{"null body, Verify", full(Verify(bytes.NewReader(nullBody), spec07Fetcher(t), accept)), "false"},
 		{"headers only", full(VerifyFull(bytes.NewReader(hop1), spec07Fetcher(t),
 			VerifyOptions{SkipTimestampCheck: true, HeadersOnly: true})), "false"},
 	} {

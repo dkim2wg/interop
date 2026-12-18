@@ -3,12 +3,16 @@ package dkim2
 import (
 	"bufio"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -91,21 +95,85 @@ func chainOf(headers []Header, opts ...VerifyOptions) (*chainShape, error) {
 // fromLast finishes a verification with the §14.8 From check, which comes
 // last in contract C9's order: only when nothing before it failed, so the
 // Domain Policy Records (policies) are never looked up for a message that
-// already has an error.  FullyVerified (deprecated, contract E2) is then
-// set on a pass, except with HeadersOnly.
+// already has an error.  A message that passed all of it and has a signed
+// Null Recipe is localpass (NullRecipes, §13.1) when the verifier accepts
+// the domain that set each one, and else a NullRecipeError on every result
+// (§14.2).  Without one it is FullyVerified, except with HeadersOnly.
 func fromLast(headers []Header, results []VerifyResult, err error, policies *policyCache, opts ...VerifyOptions) ([]VerifyResult, error) {
 	if err != nil || PrimaryResult(results) != nil {
 		return results, err
 	}
-	if ferr := verifyFrom(headers, policies, opts...); ferr != nil {
+	nulls, ferr := verifyFrom(headers, policies, opts...)
+	if ferr != nil {
 		return nil, ferr
 	}
-	if !(len(opts) > 0 && opts[0].HeadersOnly) {
+	var opt VerifyOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	if refused := unlistedNullRecipe(opt, nulls); refused != nil {
 		for k := range results {
-			results[k].FullyVerified = true
+			results[k].Error = &NullRecipeError{Instance: refused.Instance, Domain: refused.Domain}
+			results[k].section = 9
 		}
+		return results, nil
+	}
+	full := len(nulls) == 0 && !(len(opts) > 0 && opts[0].HeadersOnly)
+	for k := range results {
+		results[k].NullRecipes = nulls
+		results[k].FullyVerified = full
 	}
 	return results, nil
+}
+
+// Outcome is the §14.1 state of what Verify or VerifyFull returned: "pass",
+// "localpass", "none", "fail", "permerror" or "temperror".  detail is the
+// first line of the primary error (contract C9), for localpass
+// "Message-Instance m=<x> has a null recipe" with the lowest such m=, and
+// empty for a pass.
+func Outcome(results []VerifyResult, err error) (state, detail string) {
+	if err == nil {
+		if p := PrimaryResult(results); p != nil {
+			err = p.Error
+		}
+	}
+	if err == nil {
+		if len(results) > 0 && len(results[0].NullRecipes) > 0 {
+			return "localpass", fmt.Sprintf("Message-Instance m=%d has a null recipe", results[0].NullRecipes[0].Instance)
+		}
+		return "pass", ""
+	}
+	detail = strings.SplitN(err.Error(), "\n", 2)[0]
+	switch {
+	case errors.Is(err, ErrNone):
+		return "none", detail
+	case strings.HasPrefix(detail, "PERMERROR: "):
+		return "permerror", detail
+	case strings.HasPrefix(detail, "TEMPERROR: "):
+		return "temperror", detail
+	}
+	return "fail", detail
+}
+
+// unlistedNullRecipe returns the lowest of nulls (by ascending m=) whose
+// domain opt does not accept, nil when it accepts them all.  A domain is
+// matched exactly: ASCII case ignored, one trailing dot ignored, no
+// subdomains.
+func unlistedNullRecipe(opt VerifyOptions, nulls []NullRecipe) *NullRecipe {
+	if opt.AcceptAnyLocalPass {
+		return nil
+	}
+	norm := func(d string) string { return lowerName(strings.TrimSuffix(strings.TrimSpace(d), ".")) }
+	listed := map[string]bool{}
+	for _, d := range opt.AcceptLocalPass {
+		listed[norm(d)] = true
+	}
+	for k := range nulls {
+		if !listed[norm(nulls[k].Domain)] {
+			return &nulls[k]
+		}
+	}
+	return nil
 }
 
 // verifyFields is Verify once the chain's structure (cs) checks out.  bodyHashes
@@ -134,17 +202,10 @@ func verifyFields(cs *chainShape, bodyHashes func(algs []string) (map[string][]b
 	// §14.2 content: each Message-Instance on its own, by ascending m=,
 	// whether or not the walk reaches it.  Every parseMI error is a
 	// self-describing §14.2 string.
-	// A null body Recipe is a PERMERROR (§13, contract E2), checked right
-	// after that instance's own Recipe checks, so the lowest m= holding one
-	// is named.  A signer's own view (Outbound) skips the instances no
-	// signature covers yet: those are the signer's own to sign over.
 	var topMI *MessageInstance
 	for _, raw := range miHeaders {
 		if topMI, err = parseMI(raw); err != nil {
 			return nil, err
-		}
-		if topMI.Recipe != nil && topMI.Recipe.BodyNull && !(opt.Outbound && topMI.Version > cs.maxSigM) {
-			return nil, fmt.Errorf("PERMERROR: Message-Instance m=%d has a null recipe", topMI.Version)
 		}
 	}
 
@@ -156,7 +217,7 @@ func verifyFields(cs *chainShape, bodyHashes func(algs []string) (map[string][]b
 	// §14.7, the chain walk, top down.  The top instance is checked against
 	// the content as received; the body is hashed in a single streaming pass
 	// (never buffered), fanned out to every algorithm the topmost MI's h= tag
-	// names that this build implements (see hashBodyStream, §3.5).  The
+	// names that this build implements (see hashBodyStream, §3.6).  The
 	// instances below it are lower's.  With no Message-Instance at all (the
 	// signatures' m= tags are missing) there is nothing to walk.
 	if topMI != nil {
@@ -267,9 +328,8 @@ func verifyFields(cs *chainShape, bodyHashes func(algs []string) (map[string][]b
 		incomplete := sig.incompleteForm(strings.TrimRight(rawSig, "\r\n"))
 		sigInput = append(sigInput, canonicalizeSigHeader(incomplete+"\r\n")...)
 
-		digest := sha256.Sum256(sigInput)
 		results = append(results, VerifyResult{Sequence: sig.Sequence, Domain: sig.Domain,
-			Error: verifySigItems(sig, fetcher, digest[:])})
+			Error: verifySigItems(sig, fetcher, sigInput)})
 	}
 
 	return results, nil
@@ -506,8 +566,10 @@ func topCustodyError(topSig *DKIM2Signature, opts ...VerifyOptions) error {
 // verifyFrom is §14.8 (§11), the last check in contract C9's order: run
 // only once everything before it passed.  Outbound, the unsigned instances
 // above the top signature are the signer's own to answer for (Sign checks
-// them itself).
-func verifyFrom(headers []Header, policies *policyCache, opts ...VerifyOptions) error {
+// them itself).  It returns the Null Recipes a signature covers, by
+// ascending m=, each with the domain that set it: the d= of the lowest i=
+// signature whose m= is at or above the instance.
+func verifyFrom(headers []Header, policies *policyCache, opts ...VerifyOptions) ([]NullRecipe, error) {
 	var content []Header
 	var sigs []*DKIM2Signature
 	mis := map[int]*MessageInstance{}
@@ -533,14 +595,29 @@ func verifyFrom(headers []Header, policies *policyCache, opts ...VerifyOptions) 
 		}
 	}
 	if len(sigs) == 0 {
-		return nil
+		return nil, nil
 	}
 	sort.Slice(sigs, func(a, b int) bool { return sigs[a].Sequence < sigs[b].Sequence })
 	limit := top
 	if len(opts) > 0 && opts[0].Outbound && topSigM < top {
 		limit = topSigM
 	}
-	return checkFromAuthentic(content, mis, top, limit, sigs, policies)
+	if err := checkFromAuthentic(content, mis, top, limit, sigs, policies); err != nil {
+		return nil, err
+	}
+	var nulls []NullRecipe
+	for k := 1; k <= top; k++ {
+		if mis[k] == nil || mis[k].Recipe == nil || !mis[k].Recipe.BodyNull {
+			continue
+		}
+		for _, s := range sigs {
+			if s.MIVersion >= k {
+				nulls = append(nulls, NullRecipe{Instance: k, Domain: s.Domain})
+				break
+			}
+		}
+	}
+	return nulls, nil
 }
 
 // c9Section is where an error string ranks in contract C9's order, as
@@ -623,7 +700,8 @@ func PrimaryResult(results []VerifyResult) *VerifyResult {
 }
 
 // verifySigItems decides one DKIM2-Signature's outcome from its s= items
-// (§14.5, §14.6; contract D3): one step per item, in s= order --
+// over the §12.8 signing input (§14.5, §14.6; contract D3): one step per
+// item, in s= order --
 //   - an algorithm this build does not implement (mldsa44 included, D8) is
 //     PERMERROR "selector <s> algorithm unknown", and no key is fetched;
 //   - the key: a DNS failure is TEMPERROR "could not be fetched", an absent
@@ -635,10 +713,10 @@ func PrimaryResult(results []VerifyResult) *VerifyResult {
 // Every item is checked, then the "," and "|" groups combined
 // (combineResults): the result does not depend on evaluation order, and a
 // key error only counts when no "|" group passes.
-func verifySigItems(sig *DKIM2Signature, fetcher KeyFetcher, digest []byte) error {
+func verifySigItems(sig *DKIM2Signature, fetcher KeyFetcher, input []byte) error {
 	results := make([]itemResult, len(sig.Sigs))
 	for i, item := range sig.Sigs {
-		state, err := verifySigItem(sig, item, fetcher, digest)
+		state, err := verifySigItem(sig, item, fetcher, input)
 		results[i] = itemResult{state: state, err: err, group: item.Group}
 	}
 	return combineResults(results,
@@ -647,7 +725,7 @@ func verifySigItems(sig *DKIM2Signature, fetcher KeyFetcher, digest []byte) erro
 
 // verifySigItem is one item's intermediate result and, when not PASS, its
 // error.
-func verifySigItem(sig *DKIM2Signature, item SigItem, fetcher KeyFetcher, digest []byte) (int, error) {
+func verifySigItem(sig *DKIM2Signature, item SigItem, fetcher KeyFetcher, input []byte) (int, error) {
 	who := fmt.Sprintf("DKIM2-Signature i=%d", sig.Sequence)
 	if !KnownSigAlg(item.Algorithm) {
 		return resPermerror, fmt.Errorf("PERMERROR: %s selector %s algorithm unknown", who, item.Selector)
@@ -671,7 +749,7 @@ func verifySigItem(sig *DKIM2Signature, item SigItem, fetcher KeyFetcher, digest
 	if rk, ok := pubKey.(*rsa.PublicKey); ok && rk.N.BitLen() < 1024 {
 		return resPermerror, fmt.Errorf("PERMERROR: %s public key %s too short", who, item.Selector)
 	}
-	if verifyDigest(pubKey, item.Algorithm, digest, item.Value) != nil {
+	if verifyDigest(pubKey, item.Algorithm, sigDigest(item.Algorithm, input), item.Value) != nil {
 		return resFail, fmt.Errorf("FAIL: %s selector %s incorrect signature", who, item.Selector)
 	}
 	return resPass, nil
@@ -679,7 +757,7 @@ func verifySigItem(sig *DKIM2Signature, item SigItem, fetcher KeyFetcher, digest
 
 // checkSignatureDuplicates enforces the §10.9 rules for one DKIM2-Signature
 // s= tag, across all of its groups: a Selector MUST NOT appear more than
-// once (compared without regard to case: a Selector is a Domain, §3.6).
+// once (compared without regard to case: a Selector is a Domain, §3.7).
 // Then the local limit: at most MaxSignatureItems items (contract D3).  Any
 // number of items of one algorithm is allowed.
 func checkSignatureDuplicates(items []SigItem, i int) []string {
@@ -801,6 +879,11 @@ func fromRecipe(mi *MessageInstance) ([]RecipeStep, bool) {
 // are not checked: the chain walk reports it.  sigs are in ascending i= order.
 // The first failing pair is the result (contract E3.1): no Domain Policy
 // Record is looked up after it.
+//
+// Then §11.2, signatures in ascending i= order and instances ascending under
+// each: an instance m=k >= 2 with a Body Recipe other than the Null Recipe
+// and no From Recipe must have had, at state k, a From that is Authentic for
+// the lowest i= signature whose m= is at or above k.
 func checkFromAuthentic(content []Header, mis map[int]*MessageInstance, top, limit int, sigs []*DKIM2Signature, policies *policyCache) error {
 	fromAt := map[int][]Header{}
 	changed := map[int]bool{}
@@ -841,18 +924,54 @@ func checkFromAuthentic(content []Header, mis map[int]*MessageInstance, top, lim
 			return err
 		}
 	}
+	covered := 1 // m=1 is exempt
+	for _, s := range sigs {
+		for k := covered + 1; k <= s.MIVersion; k++ {
+			mi := mis[k]
+			if mi == nil || mi.Recipe == nil || mi.Recipe.Body == nil || mi.Recipe.BodyNull {
+				continue
+			}
+			if _, ch := fromRecipe(mi); ch {
+				continue
+			}
+			state, ok := fromAt[k]
+			if !ok {
+				continue
+			}
+			if err := fromAuthenticError(state, s, policies); err != nil {
+				if strings.HasPrefix(err.Error(), "TEMPERROR: ") {
+					return err
+				}
+				return fmt.Errorf("PERMERROR: Message-Instance m=%d From header field is unchanged", k)
+			}
+		}
+		covered = max(covered, s.MIVersion)
+	}
 	return nil
 }
 
 // keyFitsAlg reports whether key is of the type alg signs with.
 func keyFitsAlg(key crypto.PublicKey, alg string) bool {
-	switch key.(type) {
+	switch k := key.(type) {
 	case *rsa.PublicKey:
 		return alg == "rsa-sha256"
 	case ed25519.PublicKey:
 		return alg == "ed25519-sha256"
+	case *ecdsa.PublicKey:
+		return alg == "nistp384-sha384" && k.Curve == elliptic.P384()
 	}
 	return false
+}
+
+// sigDigest is the hash of the §12.8 signing input that alg signs: SHA-384
+// for nistp384-sha384 (§3.4), SHA-256 for the others.
+func sigDigest(alg string, input []byte) []byte {
+	if alg == "nistp384-sha384" {
+		d := sha512.Sum384(input)
+		return d[:]
+	}
+	d := sha256.Sum256(input)
+	return d[:]
 }
 
 func verifyDigest(key crypto.PublicKey, alg string, digest, sig []byte) error {
@@ -864,6 +983,12 @@ func verifyDigest(key crypto.PublicKey, alg string, digest, sig []byte) error {
 		return nil
 	case *rsa.PublicKey:
 		return rsa.VerifyPKCS1v15(k, crypto.SHA256, digest, sig)
+	case *ecdsa.PublicKey:
+		// §3.4: r and s, 48 octets each.
+		if len(sig) != 96 || !ecdsa.Verify(k, digest, new(big.Int).SetBytes(sig[:48]), new(big.Int).SetBytes(sig[48:])) {
+			return fmt.Errorf("ecdsa signature verification failed")
+		}
+		return nil
 	default:
 		return fmt.Errorf("unsupported key type: %T", key)
 	}

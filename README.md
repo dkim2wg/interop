@@ -42,18 +42,21 @@ signs or refuses as specified (25 fixtures, 200 cells):
 
     ./util/signer-gate.sh
 
-A DKIM2-Signature with `m=k` covers Message-Instances 1..k. Since -09 a
-null body Recipe is a PERMERROR at every verifier, and every signer signs
-over this hop's own null, on any instance above the highest `m=` of the
+A DKIM2-Signature with `m=k` covers Message-Instances 1..k. Every signer signs
+over this hop's own null body Recipe, on any instance above the highest `m=` of the
 valid upstream signatures, whether it is the top instance (`null-top`,
 `mi-only-null`) or another unsigned instance was added over it
-(`null-below-unsigned-top`): the message will PERMERROR downstream, but the
-hop's header changes are signed. A null that arrived already signed
+(`null-below-unsigned-top`). The hop's header changes are signed. A receiver
+that lists the signing domain in `--accept-localpass` reports the message as
+`localpass` (-11 §13.1, §14.2). Every other receiver reports a PERMERROR. A null that arrived already signed
 (`null-top-signed`: a list post the list host signed, forwarded unchanged;
 `null-below-signed`: the same with an ordinary unsigned instance on top)
-fails the upstream verification and is refused. (Under -08 it was the other
-way round: an unsigned null needed `--allow-null-body-recipe`, and a signed
-one was extended.) Only a signature with a valid `i=` counts as covering the top: the
+makes the upstream chain a PERMERROR, and the signer refuses it. When
+`--accept-localpass DOMAIN` names the `d=` of the signature that first
+covered the null, the upstream chain is `localpass` and the signer signs
+over it. (Under -09 a null was a PERMERROR at every verifier and a
+signed one was always refused. Under -08 an unsigned null needed
+`--allow-null-body-recipe`, and a signed one was extended.) Only a signature with a valid `i=` counts as covering the top: the
 `fake-cover-*` fixtures put a DKIM2-Signature naming `m=2` with no `i=`,
 `i=0`, `i=abc`, a rewritten `m=` or no tag-list syntax on top of `null-top`,
 and every signer refuses them in both modes, because every verifier reports
@@ -111,33 +114,44 @@ Record says `f=strict` (or does not parse, or is given twice), a sibling
 domain, more than one From address, a domain literal From (IPv4 and IPv6),
 `f=exploded` at `i=1`, and a 512-bit RSA key (`too short`); it also renamed
 "appears more than once" to "is duplicated" and "MAIL FROM and d=" to "mf=
-and d=". Positive controls: the same algorithm signed twice under
+and d=". Draft -11 added, as a separate set that each implementation's
+own tests run (`vectors/spec-11.json`, files under `vectors/spec-11/`): a
+`nistp384-sha384` signature that verifies and one made over other octets, a
+signed null body Recipe as `localpass` (`Message-Instance m=2 has a null
+recipe`, without the `PERMERROR:` prefix) when the case's accept list names
+the domain that signed it, the same message as `PERMERROR: Message-Instance
+m=2 has a null recipe` when the list names other domains, and a body change that keeps
+another domain's From (`From header field is unchanged`, §11.2) beside
+three that pass: From changed in the same instance, a From already in the
+hop's own domain, and a change to the Subject alone. Positive controls: the same algorithm signed twice under
 distinct Selectors, which §10.9 explicitly permits; a Recipe on the bottom
 instance; a correct bridge; an unsigned lower Message-Instance under a signed
 higher one; `"u"` steps restoring non-UTF-8 octets; a bounce back along the
 chain (with the `rt=` recorded as `<list@Lists.Test2.DKIM2.com.>`); an `nd=`
 hop under a subdomain `rt=`; a folded RFC 2047 From; a list that rewrote From
 into its own domain, with or without a signature under the rewrite (an
-author's From replaced before the first signature is never checked, -09 §11);
+author's From replaced before the first signature is never checked, -11 §11);
 a `d=` below the From domain with no policy record, one without `strict`, or
 only non-DKIM1 records; a key selector next to a non-DKIM1 TXT record;
 a `"|"` alternative that passes where the group before it does not (for
 signatures and for hashes, an unknown algorithm included), eight signatures
 in one `s=`, one algorithm three times, Auto-Submitted signed and unchanged,
 and an upper-case twin of a known tag. Multi-fault vectors carry two faults
-each and pin which error comes first (contract C9, -09 §14 section order): a
+each and pin which error comes first (contract C9, -11 §14 section order): a
 From changed after signing is the §14.7 header hash FAIL, not the §14.8 From
 FAIL; an expired signature comes before a custody mismatch, custody
 before a bad signature, a bad signature before a hash mismatch; and a key
-error at a higher `i=` after a bad signature at a lower one (-09 checks each
+error at a higher `i=` after a bad signature at a lower one (-11 checks each
 signature's keys and signature together); a malformed
 Recipe before an expired signature, but a Recipe that only fails against the
 message (a copy past the end) after it. The runner feeds them
 all through every verifier's real CLI entry point and asserts each negative
-vector is REJECTED with the exact -09 error string as the verifier's
+vector is REJECTED with the exact -11 error string as the verifier's
 PRIMARY error (its first `STATE: text` line, compared exactly) and the
-matching state, and each positive control is ACCEPTED (132 vectors, 660
-cells):
+matching state, and each positive control is ACCEPTED. It gives the
+verifiers no `--accept-localpass` list, so the four signed null body Recipe
+vectors are negatives with the `has a null recipe` PERMERROR (149
+vectors, 745 cells):
 
     ./util/negative-vectors.sh
 
@@ -152,9 +166,10 @@ unrelated signature failure.
 <https://github.com/croessner/dkim2> is the other actively developed DKIM2
 implementation (Go, tracking `draft-ietf-dkim-dkim2-spec-06` when this runner
 was written; `util/croessner-process.py` pins that draft). The runner now
-checks that -06 peer against our -09 implementations, so disagreements are
-expected wherever -07 to -09 changed the rules (the "u" Recipe step, Chain of
-Custody, From Authentic, null body Recipes, the error strings); read its output as a diff
+checks that -06 peer against our -11 implementations, so disagreements are
+expected wherever -07 to -11 changed the rules (the "u" Recipe step, Chain of
+Custody, From Authentic, null body Recipes, the From change with a body
+change, the error strings); read its output as a diff
 between the drafts, not as a pass/fail gate. To feed his verifier everything
 this repo can produce:
 

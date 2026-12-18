@@ -10,6 +10,8 @@
 #include <arpa/nameser.h>
 #include <openssl/evp.h>
 #include <openssl/x509.h>
+#include <openssl/core_names.h>
+#include <openssl/params.h>
 
 /* Optional JSON-based DNS override for testing.
    If dkim2_dns_override is non-NULL, it is called before live DNS.
@@ -108,9 +110,37 @@ syntax:
     return -1;
 }
 
+/* A k=nistp384 key (-11 §14.5, dns-04 §4.3): exactly the 97-octet
+   uncompressed point 0x04 || x || y, on the curve. NULL for anything else. */
+static EVP_PKEY *p384_pubkey(const unsigned char *pt, size_t len) {
+    if (len != 97 || pt[0] != 0x04) return NULL;
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *kctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, "P-384", 0),
+        OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, (void *)pt, len),
+        OSSL_PARAM_construct_end(),
+    };
+    if (!kctx || EVP_PKEY_fromdata_init(kctx) <= 0
+        || EVP_PKEY_fromdata(kctx, &pkey, EVP_PKEY_PUBLIC_KEY, params) <= 0) {
+        EVP_PKEY_free(pkey);
+        pkey = NULL;
+    }
+    EVP_PKEY_CTX_free(kctx);
+    if (!pkey) return NULL;
+    EVP_PKEY_CTX *cctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL);
+    int on_curve = cctx && EVP_PKEY_public_check(cctx) == 1;
+    EVP_PKEY_CTX_free(cctx);
+    if (!on_curve) {
+        EVP_PKEY_free(pkey);
+        return NULL;
+    }
+    return pkey;
+}
+
 /* A key record (dns-00 §3.2, scan_record): v= (if present) is first and
-   exactly "DKIM1", p= is required. k= defaults to "rsa"; "rsa" and
-   "ed25519" are known, any other k= is never read as a key we know. */
+   exactly "DKIM1", p= is required. k= defaults to "rsa"; "rsa",
+   "ed25519" and "nistp384" are known, any other k= is never read as a key we know. */
 static dkim2_pubkey_t *parse_key_record(const char *txt, size_t txtlen,
     dkim2_status_t *statusp, const char **errp) {
     dkim2_pubkey_t *key = NULL;
@@ -155,9 +185,10 @@ static dkim2_pubkey_t *parse_key_record(const char *txt, size_t txtlen,
     }
     if (!b64_is_strict(pclean)) KEY_SYNTAX();
 
-    int is_rsa;
+    int is_rsa, is_p384 = 0;
     if (!k || (kl == 3 && memcmp(k, "rsa", 3) == 0)) is_rsa = 1;
     else if (kl == 7 && memcmp(k, "ed25519", 7) == 0) is_rsa = 0;
+    else if (kl == 8 && memcmp(k, "nistp384", 8) == 0) is_rsa = 0, is_p384 = 1;
     else { *statusp = DKIM2_PERMERROR; *errp = DKIM2_KEYERR_ALG; goto out; }
 
     keybuf = malloc(cl);
@@ -167,7 +198,7 @@ static dkim2_pubkey_t *parse_key_record(const char *txt, size_t txtlen,
 
     key = calloc(1, sizeof *key);
     if (!key) { *statusp = DKIM2_TEMPERROR; *errp = "OOM"; goto out; }
-    key->alg = strdup(is_rsa ? "rsa" : "ed25519");
+    key->alg = strdup(is_rsa ? "rsa" : is_p384 ? "nistp384" : "ed25519");
     if (!key->alg) { *statusp = DKIM2_TEMPERROR; *errp = "OOM"; goto fail; }
     if (is_rsa) {
         const unsigned char *kp = keybuf;
@@ -181,12 +212,14 @@ static dkim2_pubkey_t *parse_key_record(const char *txt, size_t txtlen,
             const unsigned char *kp2 = keybuf;
             key->pkey = d2i_PublicKey(EVP_PKEY_RSA, NULL, &kp2, keylen);
         }
-        /* -09 §3.2, §14.5 (contract E5): an RSA key under 1024 bits
+        /* -11 §3.2, §14.5 (contract E5): an RSA key under 1024 bits
            MUST NOT be used: "too short". */
         if (key->pkey && EVP_PKEY_bits(key->pkey) < 1024) {
             *statusp = DKIM2_PERMERROR; *errp = DKIM2_KEYERR_SHORT; goto fail;
         }
-    } else if (keylen == 32) {          /* -09 §14.5: exactly 32 octets */
+    } else if (is_p384) {
+        key->pkey = p384_pubkey(keybuf, (size_t)keylen);
+    } else if (keylen == 32) {          /* -11 §14.5: exactly 32 octets */
         key->pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, keybuf, (size_t)keylen);
     }
     if (!key->pkey) {                   /* p= is not a key of type k= */
@@ -299,7 +332,7 @@ int dkim2_dns_txt_live(const char *qname, dkim2_txt_t *out) {
     return rc;
 }
 
-/* The key from the TXT records at a selector name (-09 §3.7, §14.5;
+/* The key from the TXT records at a selector name (-11 §3.8, §14.5;
    contract E4): records whose first tag is v= with a value other than
    DKIM1 are dropped; then none is "does not exist", more than one "has
    multiple records", and the one left is parsed. */
@@ -375,7 +408,7 @@ int dkim2_dns_answer_settles(const unsigned char *answer, int anslen, int herr) 
 
 dkim2_pubkey_t *dkim2_dns_key_from_answer(const unsigned char *answer, int anslen,
     int herr, dkim2_status_t *statusp, const char **errp) {
-    /* -09 §14.5: NXDOMAIN / no data is "absent" (PERMERROR); anything else
+    /* -11 §14.5: NXDOMAIN / no data is "absent" (PERMERROR); anything else
        (SERVFAIL, timeout, refused, an answer that does not parse) could not
        be fetched (TEMPERROR). */
     dkim2_txt_t t;
@@ -383,7 +416,7 @@ dkim2_pubkey_t *dkim2_dns_key_from_answer(const unsigned char *answer, int ansle
                            statusp, errp);
 }
 
-/* ---- Domain Policy Record (-09 §3.8; DKIMKEYS -03 §6; contract E3.2) ---- */
+/* ---- Domain Policy Record (-11 §3.9; DKIMKEYS -03 §6; contract E3.2) ---- */
 
 static int is_alnum(char c) { return is_alpha(c) || is_digit(c); }
 

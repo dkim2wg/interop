@@ -39,46 +39,51 @@ func TestSpec09E1None(t *testing.T) {
 	}
 }
 
-// ---- E2: a null Recipe is a PERMERROR ----
+// ---- E2: a signed null Recipe is localpass ----
 
 func TestSpec09E2NullRecipe(t *testing.T) {
 	hop1 := must07(t, []byte(spec07Base), "example.com", "a@example.com", []string{"list@lists.example.org"}, "")
-	hop2 := func(in []byte, body, recipe string) []byte {
-		return must07(t, revise07(t, in, nil, body, recipe),
+	hop2 := func(in []byte, mutate func([]Header) []Header, body, recipe string) []byte {
+		return must07(t, revise07(t, in, mutate, body, recipe),
 			"example.org", "list@lists.example.org", []string{"sub@example.net"}, "")
 	}
-	null2 := hop2(hop1, "changed\r\n", `{"b":null}`)
-	wantErr07(t, null2, "PERMERROR: Message-Instance m=2 has a null recipe")
+	hop3 := func(in []byte, body, recipe string) []byte {
+		return must07(t, revise07(t, in, nil, body, recipe),
+			"example.net", "sub@example.net", []string{"x@other.net"}, "")
+	}
+	skip := VerifyOptions{SkipTimestampCheck: true, AcceptLocalPass: []string{"example.org", "example.net"}}
+	wantOutcome := func(msg []byte, wantState, wantDetail string) {
+		t.Helper()
+		if state, detail := Outcome(VerifyFull(bytes.NewReader(msg), spec07Fetcher(t), skip)); state != wantState || detail != wantDetail {
+			t.Errorf("got %s %q, want %s %q", state, detail, wantState, wantDetail)
+		}
+	}
+	null2 := hop2(hop1, nil, "changed\r\n", `{"b":null}`)
+	wantOutcome(null2, "localpass", "Message-Instance m=2 has a null recipe")
 
 	// Verify (no lower walk) reports it too: it does not depend on the walk.
-	if res, err := Verify(bytes.NewReader(null2), spec07Fetcher(t), VerifyOptions{SkipTimestampCheck: true}); err == nil ||
-		err.Error() != "PERMERROR: Message-Instance m=2 has a null recipe" {
-		t.Errorf("Verify: got %v %+v", err, res)
+	if state, detail := Outcome(Verify(bytes.NewReader(null2), spec07Fetcher(t), skip)); state != "localpass" ||
+		detail != "Message-Instance m=2 has a null recipe" {
+		t.Errorf("Verify: got %s %q", state, detail)
 	}
 
 	// Two nulls: the lowest m= is named.
-	wantPrimary := func(msg []byte, want string) {
-		t.Helper()
-		if got := primary07(t, msg, VerifyOptions{SkipTimestampCheck: true}); got != want {
-			t.Errorf("got %q, want %q", got, want)
-		}
-	}
-	wantPrimary(hop2(null2, "again\r\n", `{"b":null}`), "PERMERROR: Message-Instance m=2 has a null recipe")
+	wantOutcome(hop3(null2, "again\r\n", `{"b":null}`), "localpass", "Message-Instance m=2 has a null recipe")
 
 	// A lower instance's own Recipe fault beats a higher null: m=2's
 	// Recipe is swapped for a malformed one after the chain is built.
-	const ok2 = `{"b":[{"d":["body line"]}]}`
-	over := hop2(hop2(hop1, "changed\r\n", ok2), "again\r\n", `{"b":null}`)
+	const ok2 = `{"h":{"from":[{"d":["A <a@example.com>"]}]},"b":[{"d":["body line"]}]}`
+	over := hop3(hop2(hop1, listFrom07, "changed\r\n", ok2), "again\r\n", `{"b":null}`)
 	b64 := base64.StdEncoding.EncodeToString
 	bad := bytes.Replace(over, []byte(b64([]byte(ok2))), []byte(b64([]byte(`{"b":[{"c":[3,3]},{"c":[1,1]}]}`))), 1)
 	if bytes.Equal(bad, over) {
 		t.Fatal("m=2 Recipe not found")
 	}
-	wantPrimary(over, "PERMERROR: Message-Instance m=3 has a null recipe")
-	wantPrimary(bad, "PERMERROR: Message-Instance m=2 recipe b[1] is invalid")
+	wantOutcome(over, "localpass", "Message-Instance m=3 has a null recipe")
+	wantOutcome(bad, "permerror", "PERMERROR: Message-Instance m=2 recipe b[1] is invalid")
 
 	// The signer's own view skips an unsigned null, and the gate signs
-	// over it; a signed null is refused.
+	// over it; a signed null needs AcceptLocalPass to list its domain.
 	unsigned := revise07(t, hop1, nil, "changed\r\n", `{"b":null}`)
 	if got := primary07(t, unsigned, VerifyOptions{SkipTimestampCheck: true, Outbound: true}); got != "" {
 		t.Errorf("outbound unsigned null: got %q, want pass", got)
@@ -86,9 +91,14 @@ func TestSpec09E2NullRecipe(t *testing.T) {
 	if _, err := sign07(t, unsigned, "example.org", "list@lists.example.org", []string{"sub@example.net"}, "", true); err != nil {
 		t.Errorf("gate refused this hop's own null: %v", err)
 	}
+	const refusal = "not signing: upstream DKIM2 chain result=permerror: PERMERROR: Message-Instance m=2 has a null recipe, set by example.org"
 	if _, err := sign07(t, null2, "example.net", "sub@example.net", []string{"x@other.net"}, "", true); err == nil ||
-		!strings.Contains(err.Error(), "has a null recipe") {
-		t.Errorf("gate over a signed null: got %v, want a refusal", err)
+		err.Error() != refusal {
+		t.Errorf("gate over a signed null: got %v, want %q", err, refusal)
+	}
+	if _, err := sign07(t, null2, "example.net", "sub@example.net", []string{"x@other.net"}, "", true,
+		func(o *SignOptions) { o.AcceptLocalPass = []string{"example.org"} }); err != nil {
+		t.Errorf("gate over a signed null with AcceptLocalPass: %v", err)
 	}
 }
 

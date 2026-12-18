@@ -29,7 +29,7 @@
 #define HARNESS_KEY_PATH "/tmp/dkim2_test_spec08.pem"
 #include "spec_harness.h"
 
-/* D1: Auto-Submitted and VBR-Info are hashed (-09 §4). */
+/* D1: Auto-Submitted and VBR-Info are hashed (-11 §4). */
 static void test_hashed_fields(void) {
     CHECK(!dkim2_hdr_ignored("auto-submitted", 14));
     CHECK(!dkim2_hdr_ignored("vbr-info", 8));
@@ -116,7 +116,7 @@ static void test_strict_lowercase(void) {
         CHECK_MSG(r, INVALID_JSON_M2);
     }
     /* a key with a non-ASCII letter is not a header field name (ftext,
-       -09 §5): the whole Recipe is invalid */
+       -11 §5): the whole Recipe is invalid */
     {
         dkim2_verify_result_t r = recipe_at_m2(
             "{\"h\":{\"subject\":[{\"c\":[1,1]}],\"x-\xc3\x89\":[{\"d\":[\"v\"]}]}}");
@@ -278,7 +278,7 @@ static void test_fail_states(void) {
     msg_free(&m);
 }
 
-/* D7: "public key <s> is malformed" (-09 §3.2, §14.5). */
+/* D7: "public key <s> is malformed" (-11 §3.2, §14.5). */
 static char g_key_txt[4096];
 static char *key_override(const char *qname, int *n_records) {
     (void)qname; (void)n_records;
@@ -362,7 +362,7 @@ static void mi_err(const char *h, char *err, size_t errsz, dkim2_mi_t **mi) {
     if (mi) *mi = p; else dkim2_mi_free(p);
 }
 
-/* D2: "|" groups of "," lists in s= and h= (-09 §9.3, §10.9). */
+/* D2: "|" groups of "," lists in s= and h= (-11 §9.3, §10.9). */
 static void test_groups_parse(void) {
     char err[256];
     dkim2_sig_t *sig;
@@ -469,7 +469,7 @@ static void test_groups_parse(void) {
 /* Add a DKIM2-Signature whose s= is spec, written as it goes on the wire
    except that a value "G" is a good Ed25519 signature and "B" a bad one;
    any other value is kept. The signing input blanks every value and keeps
-   the rest of s= byte for byte (-09 §12.8). tags: everything before s=. */
+   the rest of s= byte for byte (-11 §12.8). tags: everything before s=. */
 static void add_sig_spec(msg_t *m, const char *tags, const char *spec) {
     char tmpl[4096], val[8192];
     size_t tl = (size_t)snprintf(tmpl, sizeof tmpl, "%s; s=", tags);
@@ -525,7 +525,7 @@ static void signed_with(msg_t *m, const char *spec) {
     add_sig_spec(m, tags, spec);
 }
 
-/* D2: the signing input keeps every "|" and "," (-09 §12.8). */
+/* D2: the signing input keeps every "|" and "," (-11 §12.8). */
 static void test_groups_signing_input(void) {
     static const char *ok[] = {
         "sel:ed25519-sha256:G",
@@ -560,7 +560,7 @@ static char *combine_dns(const char *qname, int *n_records) {
 }
 
 /* D3: each sig-set gives a result, the "," lists and "|" groups combine
-   them (-09 §14.6), and the reported string is fixed by the contract. */
+   them (-11 §14.6), and the reported string is fixed by the contract. */
 static void test_combine_signatures(void) {
     char *(*saved)(const char *, int *) = dkim2_dns_override;
     dkim2_dns_override = combine_dns;
@@ -693,7 +693,7 @@ static void add_mi_h(msg_t *m, const char *spec) {
     msg_add_top(m, "Message-Instance", val);
 }
 
-/* D4: hash-sets combine the same way (-09 §14.7). */
+/* D4: hash-sets combine the same way (-11 §14.7). */
 static void test_combine_hashes(void) {
     static const struct { const char *spec, *want; } cases[] = {
         { "S", NULL }, { "P", NULL }, { "S,P", NULL }, { "s|P", NULL }, { "X|S", NULL },

@@ -3,13 +3,15 @@ package dkim2
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -215,10 +217,10 @@ func Sign(r io.Reader, w io.Writer, key crypto.PrivateKey, opts SignOptions) err
 	sigInput = append(sigInput, canonicalizeSigHeader(incomplete+"\r\n")...)
 
 	// 9. Hash signing input.
-	digest := sha256.Sum256(sigInput)
+	digest := sigDigest(algorithm, sigInput)
 
 	// 10. Sign the digest.
-	sigBytes, err := signDigest(key, digest[:])
+	sigBytes, err := signDigest(key, digest)
 	if err != nil {
 		return fmt.Errorf("signing: %w", err)
 	}
@@ -263,14 +265,17 @@ func Sign(r io.Reader, w io.Writer, key crypto.PrivateKey, opts SignOptions) err
 }
 
 func algorithmForKey(key crypto.PrivateKey) (string, error) {
-	switch key.(type) {
+	switch k := key.(type) {
 	case ed25519.PrivateKey:
 		return "ed25519-sha256", nil
 	case *rsa.PrivateKey:
 		return "rsa-sha256", nil
-	default:
-		return "", fmt.Errorf("unsupported key type: %T", key)
+	case *ecdsa.PrivateKey:
+		if k.Curve == elliptic.P384() {
+			return "nistp384-sha384", nil
+		}
 	}
+	return "", fmt.Errorf("unsupported key type: %T", key)
 }
 
 func signDigest(key crypto.PrivateKey, digest []byte) ([]byte, error) {
@@ -279,6 +284,16 @@ func signDigest(key crypto.PrivateKey, digest []byte) ([]byte, error) {
 		return ed25519.Sign(k, digest), nil
 	case *rsa.PrivateKey:
 		return rsa.SignPKCS1v15(rand.Reader, k, crypto.SHA256, digest)
+	case *ecdsa.PrivateKey:
+		r, s, err := ecdsa.Sign(rand.Reader, k, digest)
+		if err != nil {
+			return nil, err
+		}
+		// §3.4: r and s, 48 octets each, big-endian.
+		out := make([]byte, 96)
+		r.FillBytes(out[:48])
+		s.FillBytes(out[48:])
+		return out, nil
 	default:
 		return nil, fmt.Errorf("unsupported key type: %T", key)
 	}
@@ -301,17 +316,43 @@ func LoadPrivateKey(pemData []byte) (crypto.PrivateKey, error) {
 // signing the original message (no upstream signature covers anything) or
 // an unsigned Message-Instance (m= above covered) changed From, the current
 // From must be Authentic for d (§11), checked as contract E3.4 says.
+//
+// Then §11.2: an unsigned instance m=k >= 2 with a Body Recipe other than
+// the Null Recipe and no From Recipe is refused unless the current From is
+// Authentic for d and no unsigned instance above k changed From (the From
+// as it was at k is then not the one at hand).
 func checkSignerFrom(headers []Header, mis []*MessageInstance, covered int, opts SignOptions) error {
 	need := covered == 0
+	fromChanged := 0 // the highest unsigned m= with a From Recipe
 	for _, mi := range mis {
 		if _, changed := fromRecipe(mi); changed && mi.Version > covered {
 			need = true
+			fromChanged = max(fromChanged, mi.Version)
 		}
 	}
-	if !need {
-		return nil
+	froms := fromFields(headers)
+	if need {
+		if err := signerFromError(froms, opts); err != nil {
+			return err
+		}
 	}
-	return signerFromError(fromFields(headers), opts)
+	unchanged := 0 // the lowest instance §11.2 refuses
+	for _, mi := range mis {
+		k := mi.Version
+		if k < 2 || k <= covered || mi.Recipe == nil || mi.Recipe.Body == nil || mi.Recipe.BodyNull {
+			continue
+		}
+		if _, changed := fromRecipe(mi); changed {
+			continue
+		}
+		if (fromChanged > k || signerFromError(froms, opts) != nil) && (unchanged == 0 || k < unchanged) {
+			unchanged = k
+		}
+	}
+	if unchanged != 0 {
+		return fmt.Errorf("not signing: Message-Instance m=%d From header field is unchanged", unchanged)
+	}
+	return nil
 }
 
 // signerFromError is contract E3.4: a From at or below d= is Authentic;
@@ -356,9 +397,10 @@ func ParentFromSet(domains []string) func(fromDomain string) bool {
 // have a From that is Authentic for the signing domain, and passes.
 // Otherwise the existing chain is verified in outbound mode: unsigned
 // Message-Instances above the top signature are allowed, and so is a null
-// body Recipe on one of them -- this hop's own, which it signs over
-// (contract E2).  A null an upstream signature covers fails that
-// verification ("has a null recipe") and is refused.
+// body Recipe on one of them -- this hop's own, which it signs over.  A
+// null an upstream signature covers is a PERMERROR (§14.2) unless
+// SignOptions.AcceptLocalPass lists the domain that set it: refused, naming
+// the domain.
 func checkUpstream(raw []byte, headers []Header, opts SignOptions) error {
 	var mis []*MessageInstance
 	covered := 0 // highest m= of a valid upstream signature
@@ -388,7 +430,7 @@ func checkUpstream(raw []byte, headers []Header, opts SignOptions) error {
 	}
 	results, err := VerifyFull(bytes.NewReader(raw), fetcher,
 		VerifyOptions{SkipTimestampCheck: opts.SkipTimestampCheck, Outbound: true, Signer: opts.Domain,
-			Policy: opts.Policy})
+			Policy: opts.Policy, AcceptLocalPass: opts.AcceptLocalPass})
 	if err != nil {
 		status := "fail"
 		if strings.HasPrefix(err.Error(), "PERMERROR") {
@@ -397,6 +439,10 @@ func checkUpstream(raw []byte, headers []Header, opts SignOptions) error {
 		return fmt.Errorf("not signing: upstream DKIM2 chain result=%s: %w", status, err)
 	}
 	if r := PrimaryResult(results); r != nil {
+		var refused *NullRecipeError
+		if errors.As(r.Error, &refused) {
+			return fmt.Errorf("not signing: upstream DKIM2 chain result=permerror: %w, set by %s", r.Error, refused.Domain)
+		}
 		if strings.HasPrefix(r.Domain, "MI-chain") {
 			return fmt.Errorf("not signing: Message-Instance chain does not undo cleanly: %w", r.Error)
 		}

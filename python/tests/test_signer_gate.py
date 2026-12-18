@@ -100,12 +100,13 @@ def test_allow_null_body_recipe_false_does_not_warn(monkeypatch):
 
 @pytest.mark.parametrize("allow", [False, True])
 def test_signed_null_top_refused(allow):
-    # The list domain signed its null m=2 (i=2, m=2): it fails upstream
-    # verification, and is refused as a broken upstream chain.
+    # The list domain signed its null m=2 (i=2, m=2): refused unless that
+    # domain is listed.
     with pytest.raises(dkim2sign.SigningRefused) as e:
         _sign(fx.build_null_top_signed(), allow_null_body_recipe=allow)
     assert str(e.value) == ("not signing: upstream DKIM2 chain result=permerror "
-                            "PERMERROR: Message-Instance m=2 has a null recipe")
+                            "PERMERROR: Message-Instance m=2 has a null recipe, "
+                            "set by test2.dkim2.com")
 
 
 def test_null_below_unsigned_top_signs():

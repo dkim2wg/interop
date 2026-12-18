@@ -40,6 +40,10 @@ async function twoHop(recipe, { prev = {}, cur = {}, hop1 = {}, hop2 = {} } = {}
   ], [one(hop1), two(hop2)]);
 }
 
+// A hop that changes the body puts its own address in From (§11.2).
+const LIST_FIELDS = [['From', 'list@lists.example.org'], ['Subject', 'hi']];
+const FROM_RECIPE = [{ d: ['a@example.com'] }];
+
 function assertPass(rep) { assert.equal(rep.overall, 'pass', rep.summary); }
 function assertPerm(rep, text) {
   assert.equal(rep.overall, 'permerror', rep.summary);
@@ -123,16 +127,16 @@ test('"c" ranges out of order are "Recipe b[<n>] is invalid"', async () => {
 });
 
 test('U2 (verify side): a "u" step restores a body line of octets 63 61 66 E9', async () => {
-  const msg = await twoHop({ b: [{ u: ['Y2Fm6Q=='] }] }, {
-    prev: { body: { bin: 'caf\xe9\r\n' } }, cur: { body: 'x\r\n' },
+  const msg = await twoHop({ h: { from: FROM_RECIPE }, b: [{ u: ['Y2Fm6Q=='] }] }, {
+    prev: { body: { bin: 'caf\xe9\r\n' } }, cur: { fields: LIST_FIELDS, body: 'x\r\n' },
   });
   assertPass(await verify(msg));
 });
 
 test('Review: a "d" step with valid UTF-8 non-ASCII restores a header and a body line byte-exactly', async () => {
-  const msg = await twoHop({ h: { subject: [{ d: ['naïve'] }] }, b: [{ d: ['naïve café'] }] }, {
+  const msg = await twoHop({ h: { from: FROM_RECIPE, subject: [{ d: ['naïve'] }] }, b: [{ d: ['naïve café'] }] }, {
     prev: { fields: [['From', 'a@example.com'], ['Subject', 'naïve']], body: 'naïve café\r\n' },
-    cur: { body: 'x\r\n' },
+    cur: { fields: LIST_FIELDS, body: 'x\r\n' },
   });
   assertPass(await verify(msg));
 });

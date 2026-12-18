@@ -60,7 +60,7 @@ func TestParseMIWithBothAlgorithms(t *testing.T) {
 
 // --- Review round 1 findings (Finding 2: verifyMIHashes/Verify coverage) ---
 
-// TestVerifyMIHashesFailsClosedOnUnimplementedAlgorithm covers the §3.5
+// TestVerifyMIHashesFailsClosedOnUnimplementedAlgorithm covers the §3.6
 // fail-closed path: an h= tag naming only an algorithm this build does not
 // implement must be rejected with the exact PERMERROR, not silently
 // accepted (which is what happens if the "usable == 0" check is ever lost).

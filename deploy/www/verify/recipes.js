@@ -1,4 +1,4 @@
-// Recipe application (undo) per draft-ietf-dkim-dkim2-spec-09 §5 and §9.2.
+// Recipe application (undo) per draft-ietf-dkim-dkim2-spec-11 §5 and §9.2.
 import { b64ToBytes, bytesToBinary, textToBinary } from './b64.js';
 
 // A Recipe that is valid JSON but not one this message's previous state can
@@ -18,7 +18,7 @@ export class InvalidRecipe extends Error {
 }
 
 // One step that the §5 schema or §5.1/§5.2 refuses (contract D6), reported
-// as "recipe <path> is invalid" (-09 §14.2): path is b[<n>] or h.<name>[<n>] (the
+// as "recipe <path> is invalid" (§14.2): path is b[<n>] or h.<name>[<n>] (the
 // step's 0-based index), or h.<name> for a header entry that is not an
 // array.
 export class InvalidStep extends InvalidRecipe {
@@ -107,7 +107,7 @@ export function validateRecipe(rec) {
   if ('h' in rec) {
     if (!isPlainObject(rec.h)) throw new InvalidRecipe('"h" is not an object');
     if (Object.keys(rec.h).length === 0) throw new InvalidRecipe('"h" names no header field');
-    // Each key is a header field name (-09 §5): ftext, so no WSP.
+    // Each key is a header field name (§5): ftext, so no WSP.
     // "subject " is not a name, and name matching that drops WSP before a
     // colon would take it for Subject where a stricter verifier does not: it
     // is malformed, so that every verifier says the same.

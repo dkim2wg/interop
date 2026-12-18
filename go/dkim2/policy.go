@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// PolicyFetcher looks up the Domain Policy Record (§3.8; DKIMKEYS §6) of a
+// PolicyFetcher looks up the Domain Policy Record (§3.9; DKIMKEYS §6) of a
 // From domain: the TXT records at _domainkey.<domain>, each RR's strings
 // already joined.  None (NXDOMAIN, NODATA) is an empty slice and a nil
 // error; any error is a temporary failure, reported as TEMPERROR.  The

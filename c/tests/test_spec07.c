@@ -6,7 +6,7 @@
    (c/TODO-dsn.md).
 
    Messages are built in memory: every signature is made here over the
-   Message-Instance and DKIM2-Signature fields (-09 §12.8) with one Ed25519
+   Message-Instance and DKIM2-Signature fields (-11 §12.8) with one Ed25519
    key, which the fake DNS serves for selectors "sel" and "sel2" under any
    domain, so the test domains are the ones the shared table names
    (example.com, example.org, lists.example.org, other.net, ...). */
@@ -68,7 +68,10 @@ static void test_u_steps(void) {
         add_mi(&m, NULL);
         add_sig(&m, 1, 1, "example.com", "<a@example.com>", "<list@lists.example.org>", NULL);
         snprintf(m.body, sizeof m.body, "%s", cur);
-        add_mi(&m, r);
+        msg_set(&m, "From", "l@lists.example.org");
+        char *rf = with_from_recipe(r);
+        add_mi(&m, rf);
+        free(rf);
         add_sig(&m, 2, 2, "example.org", "<l@lists.example.org>", "<r@dest.example>", NULL);
         dkim2_verify_result_t res = verify(&m);
         CHECK_PASS(res);
@@ -93,7 +96,10 @@ static void test_u_steps(void) {
         add_mi(&m, NULL);
         add_sig(&m, 1, 1, "example.com", "<a@example.com>", "<list@lists.example.org>", NULL);
         snprintf(m.body, sizeof m.body, "%s", cur);
-        add_mi(&m, r);
+        msg_set(&m, "From", "l@lists.example.org");
+        char *rf = with_from_recipe(r);
+        add_mi(&m, rf);
+        free(rf);
         add_sig(&m, 2, 2, "example.org", "<l@lists.example.org>", "<r@dest.example>", NULL);
         dkim2_verify_result_t res = verify(&m);
         CHECK_PASS(res);
@@ -138,7 +144,7 @@ static void test_json_keys(void) {
     }
 }
 
-/* An instance with no r= (-09 §9: r= is optional; §12.1) records no
+/* An instance with no r= (-11 §9: r= is optional; §12.1) records no
    change: the state below it is the same message. */
 static void test_no_recipe(void) {
     {
@@ -177,7 +183,7 @@ static void test_sign_chain(void) {
     char err[512], sig[4096];
     /* A third hop signed over two instances and two signatures verifies:
        the signing input takes the existing fields in ascending m= and i=
-       order (-09 §12.8), which the signer once got backwards. */
+       order (-11 §12.8), which the signer once got backwards. */
     {
         char *r1[] = { "<list@lists.example.org>", NULL };
         char *r2[] = { "<b@example.net>", NULL };
@@ -664,7 +670,7 @@ static void add_sig_bad(msg_t *m, int i, int mi_m, unsigned long long t, const c
     add_sig_raw(m, tags, 1, bad);
 }
 
-/* Contract C9: the primary error is the first in -09 §14 section order,
+/* Contract C9: the primary error is the first in -11 §14 section order,
    the lowest i= first within a section. */
 static void test_check_order(void) {
     unsigned long long old = now() - 15 * 86400;

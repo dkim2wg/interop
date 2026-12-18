@@ -68,33 +68,39 @@ test('E1: nothing else is NONE: instances alone, or signatures alone, are PERMER
   assertPrimary(await verify(noMi), 'permerror', 'PERMERROR: Message-Instance m=1 missing');
 });
 
-// --- E2: a null Recipe is a PERMERROR ------------------------------------------
+// --- E2, as -11 replaces it: an accepted null Recipe is localpass (§13.1, §14.1)
 
 const FROM_LIST = [['From', 'a@example.com'], ['Subject', '[list] hi']];
 const two = (over = {}) => ({ d: 'example.com', m: 2, mf: '<list@example.com>', rt: ['<c@example.net>'], ...over });
 const three = (over = {}) => ({ d: 'example.com', m: 3, mf: '<fwd@example.com>', rt: ['<d@example.net>'], ...over });
 const toList = (over = {}) => one({ rt: ['<list@example.com>'], ...over });
 const NULL = { h: { subject: [{ d: ['hi'] }] }, b: null };
-const nullAt = (m) => `PERMERROR: Message-Instance m=${m} has a null recipe`;
+// Every hop here signs as example.com.
+const ACCEPT = { acceptLocalPass: ['example.com'] };
+const nullAt = (m) => `Message-Instance m=${m} has a null recipe`;
 const lvl = (rep, m) => rep.levels.find((l) => l.kind === 'instance' && l.m === m);
+function assertLocalpass(rep, m) {
+  assert.equal(rep.overall, 'localpass', rep.summary);
+  assert.equal(rep.summary, nullAt(m));
+  assert.deepEqual(rep.errors, []);
+  assert.equal(rep.fullyVerified, false);
+}
 
-test('E2: a null at the top instance is a PERMERROR naming it; no hash is checked, no key used', async () => {
+test('E2: a null at the top instance is localpass naming it; the header hash below is checked', async () => {
   const msg = await signChain([
     { fields: FIELDS(), body: BODY },
     { fields: FROM_LIST, body: 'a whole new body\r\n', recipe: NULL },
   ], [toList(), two()]);
-  const rep = await verify(msg);
-  assertPrimary(rep, 'permerror', nullAt(2));
-  assert.equal(rep.fullyVerified, false);
+  const rep = await verify(msg, ACCEPT);
+  assertLocalpass(rep, 2);
   assert.equal(lvl(rep, 2).undo, 'unrecoverable');
-  assert.equal(lvl(rep, 1).header_hash, 'not-checked');
-  assert.deepEqual(keyLookups, []);
-  assert.doesNotMatch(rep.summary, /fully verified/);
+  assert.equal(lvl(rep, 1).header_hash, 'match');
+  assert.equal(lvl(rep, 1).body_hash, 'not-checked');
 });
 
-test('E2: a null with nothing below it (m=1) is still a PERMERROR', async () => {
+test('E2: a null with nothing below it (m=1) is localpass too', async () => {
   const msg = await oneHop({}, { recipe: { b: null } });
-  assertPrimary(await verify(msg), 'permerror', nullAt(1));
+  assertLocalpass(await verify(msg, ACCEPT), 1);
 });
 
 test('E2: with nulls at m=2 and m=3 the lowest is named', async () => {
@@ -103,12 +109,10 @@ test('E2: with nulls at m=2 and m=3 the lowest is named', async () => {
     { fields: FROM_LIST, body: 'new\r\n', recipe: NULL },
     { fields: FROM_LIST, body: 'newer\r\n', recipe: { b: null } },
   ], [toList(), two({ rt: ['<fwd@example.com>'] }), three()]);
-  const rep = await verify(msg);
-  assertPrimary(rep, 'permerror', nullAt(2));
-  assert.equal(rep.errors[1], nullAt(3));
+  assertLocalpass(await verify(msg, ACCEPT), 2);
 });
 
-test('E2: a lower instance\'s own Recipe fault beats a higher null; a lower null beats a higher fault', async () => {
+test('E2: a Recipe fault is reported, whichever side of a null it is', async () => {
   const states = (r2, r3) => [
     { fields: FIELDS(), body: BODY },
     { fields: FROM_LIST, body: 'new\r\n', recipe: r2 },
@@ -118,10 +122,10 @@ test('E2: a lower instance\'s own Recipe fault beats a higher null; a lower null
   assertPrimary(await verify(await signChain(states({ b: [{ c: [2, 1] }] }, { b: null }), hops)),
     'permerror', 'PERMERROR: Message-Instance m=2 recipe b[0] is invalid');
   assertPrimary(await verify(await signChain(states({ b: null }, { b: [{ c: [2, 1] }] }), hops)),
-    'permerror', nullAt(2));
+    'permerror', 'PERMERROR: Message-Instance m=3 recipe b[0] is invalid');
 });
 
-test('E2: the same instance\'s whole-document and step checks come first', async () => {
+test('E2: the same instance\'s whole-document and step checks still apply', async () => {
   const states = (r) => [{ fields: FIELDS(), body: BODY }, { fields: FROM_LIST, body: 'new\r\n', recipe: r }];
   assertPrimary(await verify(await signChain(states({ h: { subject: [{ x: 1 }] }, b: null }), [toList(), two()])),
     'permerror', 'PERMERROR: Message-Instance m=2 recipe h.subject[0] is invalid');

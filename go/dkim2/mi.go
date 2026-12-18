@@ -103,7 +103,7 @@ func hashSetsEqual(a, b []HashSet) bool {
 }
 
 // implementedAlgs returns the algorithms in hashes that this build implements
-// (per §3.5, i.e. resolve via HashAlg), in the order they appear.
+// (per §3.6, i.e. resolve via HashAlg), in the order they appear.
 func implementedAlgs(hashes []HashSet) []string {
 	var algs []string
 	for _, hs := range hashes {

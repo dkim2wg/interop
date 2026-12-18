@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dkim2sign import (
     parse_message, sign_message, _header_name, build_message_instance,
-    build_dkim2_signature, load_private_key,
+    build_dkim2_signature, build_recipes, load_private_key,
 )
 
 
@@ -102,7 +102,9 @@ def generate_multihop_header_add():
 
 
 def generate_multihop_body_footer():
-    """Intermediary appends a footer to body. Recipe keeps only original line."""
+    """Intermediary appends a footer to body and, as a hop that changes the
+    body must (-11 section 11.2), puts its own address in From. The body
+    Recipe keeps only the original line."""
     raw = open(os.path.join(EMAILS_DIR, 'simple.eml'), 'rb').read()
     signed1 = sign_message(raw, 'ed25519', 'test1.dkim2.com',
                            key_path('ed25519._domainkey.test1.dkim2.com.pem'),
@@ -118,8 +120,13 @@ def generate_multihop_body_footer():
     modified_body += b'\n\n-- \nSent via relay.example.com\n'
     modified_body = modified_body.replace(b'\n', b'\r\n')
 
-    # Recipe: keep only line 1 of body
-    recipes = {'b': [{'c': [1, 1]}]}
+    original_hdrs = content_hdrs
+    content_hdrs = [b'From: relay@test2.dkim2.com' if h.lower().startswith(b'from:') else h
+                    for h in original_hdrs]
+
+    # Recipe: keep only line 1 of body, and the From as it was
+    recipes = {'b': [{'c': [1, 1]}],
+               'h': build_recipes(original_hdrs, b'', content_hdrs, b'')['h']}
 
     mi2 = build_message_instance(content_hdrs, modified_body, version=2, recipe=recipes)
 

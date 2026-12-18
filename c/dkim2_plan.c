@@ -25,7 +25,7 @@ typedef struct { seg_t *s; int n, cap; } seglist_t;
 /* All the fields with one lowercase name, as received. */
 typedef struct {
     char *name;         /* lowercase bytes before the first ':' */
-    int hashed;         /* not on the -09 §4 skip list */
+    int hashed;         /* not on the -11 §4 skip list */
     char **rv;          /* received fields, bottom-up (as Recipes number them) */
     char **rv_canon;    /* canonical lines, made on first use (hashed only) */
     int n_rv;
@@ -52,7 +52,7 @@ typedef struct {
     unsigned algs;
     EVP_MD_CTX *md[DKIM2_N_HASH_ALGS];
     int seg;                /* next segment of list to consume */
-    long long pending;      /* blank lines held back (-09 §6.1) */
+    long long pending;      /* blank lines held back (-11 §6.1) */
     int emitted, last_crlf;
     int active;             /* takes the current run of body lines */
     dkim2_digests_t out;
@@ -407,7 +407,7 @@ static int cmp_group(const void *a, const void *b) {
     return strcmp(((const gorder_t *)a)->name, ((const gorder_t *)b)->name);
 }
 
-/* Header hash (-09 §6.2) of one level: hashed names in byte order, each name's
+/* Header hash (-11 §6.2) of one level: hashed names in byte order, each name's
    fields bottom-up -- what dkim2_header_hash_raw_alg makes of the fields. */
 static int hdr_digest(dkim2_plan_t *p, const gorder_t *order, level_t *lv, unsigned algs) {
     static const EVP_MD *(*const mds[DKIM2_N_HASH_ALGS])(void) = { EVP_sha256, EVP_sha512 };
@@ -483,7 +483,7 @@ dkim2_plan_t *dkim2_plan_new(dkim2_mi_t **mi_arr, int n_mi,
         const char *colon = strchr(hdrs[i], ':');
         if (!colon) continue;
         size_t nl = (size_t)(colon - hdrs[i]);
-        /* -09 §6.2: the name without any WSP before its colon. */
+        /* -11 §6.2: the name without any WSP before its colon. */
         while (nl && (hdrs[i][nl - 1] == ' ' || hdrs[i][nl - 1] == '\t')) nl--;
         if ((nl == 16 && strncasecmp(hdrs[i], "message-instance", 16) == 0) ||
             (nl == 15 && strncasecmp(hdrs[i], "dkim2-signature", 15) == 0)) continue;
@@ -581,7 +581,7 @@ static void acc_blanks(acc_t *a) {
     }
 }
 
-/* One line (terminator included) into a body digest. -09 §6.1: a run of blank
+/* One line (terminator included) into a body digest. -11 §6.1: a run of blank
    lines is held back until a non-blank line follows; at the end it is
    dropped. The run carries across body lines and literals alike. */
 static void acc_emit(acc_t *a, const unsigned char *s, size_t len) {
@@ -902,7 +902,7 @@ int dkim2_plan_check(dkim2_plan_t *p, char *errbuf, size_t errbufsz) {
     for (int vi = p->n - 1; vi >= 0; vi--) {
         const level_t *lv = &p->lv[vi];
         const dkim2_mi_t *mi = lv->mi;
-        /* -09 §14.7 (contract D4): the hash-sets in h= order, each its
+        /* -11 §14.7 (contract D4): the hash-sets in h= order, each its
            header hash before its body hash, combined over the groups. */
         const dkim2_digests_t *body =
             !lv->gone && lv->acc >= 0 ? &p->acc[lv->acc].out : NULL;

@@ -1,6 +1,6 @@
 # DKIM2 Implementer Guide
 
-**Spec:** draft-ietf-dkim-dkim2-spec-09, with draft-ietf-dkim-dkim2-dns-03  
+**Spec:** draft-ietf-dkim-dkim2-spec-11, with draft-ietf-dkim-dkim2-dns-04  
 **Audience:** Authors writing a DKIM2 library or integrating DKIM2 into an MTA
 **Overview:** <https://dkim2.com/developers/> — what to build, in what order,
 and the traps; this guide is the step-by-step reference behind it.
@@ -35,7 +35,7 @@ Message-Instance: m=1; h=sha256:<hdr-hash>:<body-hash>;
 the message headers (`hdr-hash`) and body (`body-hash`), both base64url-encoded
 without padding.
 
-**Header hash**: sort all non-DKIM2 / non-MI headers, less the ones -09 §4 ignores
+**Header hash**: sort all non-DKIM2 / non-MI headers, less the ones -11 §4 ignores
 (Auto-Submitted and VBR-Info are hashed since -08), by the octets of their
 lower-cased names (stable, later instance first), canonicalize each as `lowercase-name:collapsed-value\r\n`, then SHA-256
 the concatenation.
@@ -58,17 +58,18 @@ Key tags:
 | `i=` | Hop sequence number (1-based, sequential across chain) |
 | `m=` | Highest MI revision this signature covers |
 | `t=` | Unix timestamp |
-| `d=` | Signing domain (the `mf=` domain must relaxed-match it, -09 §7) |
+| `d=` | Signing domain (the `mf=` domain must relaxed-match it, -11 §7) |
 | `mf=` | Base64-encoded MAIL FROM (with angle brackets, e.g. `<user@example.com>`) |
 | `rt=` | Comma-separated base64-encoded RCPT TO values |
 | `s=` | Comma-separated `selector:algorithm:base64-sig` triples (algorithm agility) |
 | `n=` | Optional nonce ≤ 64 characters |
-| `nd=` | Imaginary-hop bridge (-09 §12.3): the `d=` of the next signature; replaces `mf=`/`rt=` |
-| `f=` | Optional flag list (-09 §10.10). `exploded` is the only flag -09 defines |
+| `nd=` | Imaginary-hop bridge (-11 §12.3): the `d=` of the next signature; replaces `mf=`/`rt=` |
+| `f=` | Optional flag list (-11 §10.10). `exploded` is the only flag -11 defines |
 
-### Signing input (-09 §12.8)
+### Signing input (-11 §12.8)
 
-The data signed is the SHA-256 of all of the following concatenated,
+The data signed is the SHA-256 of all of the following concatenated
+(SHA-384 for `nistp384-sha384`, -11 §3.4),
 each header canonicalized as `lowercase-name:collapsed-value\r\n`:
 
 1. All Message-Instance headers with `m=` ≤ the signed MI version, in ascending `m=` order
@@ -88,9 +89,11 @@ consistently to both the signer and verifier or signatures will not match.
 1. Parse the incoming message into headers + body. If it already carries
    DKIM2 headers, verify that chain first ("Verify before you sign"). If it
    has no DKIM2-Signature yet, or an unsigned instance changed From, From
-   must be Authentic for <domain> (-09 §12.4), or refuse.
-2. Compute body hash (-09 §6.1).
-3. Compute header hash (-09 §6.2) using existing non-DKIM2/non-MI headers.
+   must be Authentic for <domain> (-11 §12.4), or refuse. If an unsigned
+   instance above m=1 changed the body and kept From, refuse (-11 §11.2,
+   "A body change needs a From change" below).
+2. Compute body hash (-11 §6.1).
+3. Compute header hash (-11 §6.2) using existing non-DKIM2/non-MI headers.
 4. Determine m= for the new MI:
      - If no existing MI headers: m=1
      - Otherwise: highest existing m= + 1
@@ -102,14 +105,15 @@ consistently to both the signer and verifier or signatures will not match.
      - Otherwise: highest existing i= + 1
 7. Build the incomplete signature (all s= values empty):
      i=<n>; m=<MI>; t=<ts>; d=<domain>; mf=<mf_b64>; rt=<rt_b64>; s=<sel>:<alg>:;
-8. Compute the signing input (-09 §12.8) using the incomplete signature.
-9. SHA-256 the signing input; sign with the private key.
+8. Compute the signing input (-11 §12.8) using the incomplete signature.
+9. SHA-256 the signing input (SHA-384 for nistp384-sha384); sign with the
+   private key.
 10. Insert the signature value into the s= field.
 11. Prepend "DKIM2-Signature: <value>" to the message (after the MI header).
 ```
 
 Multi-algorithm signing (algorithm agility): create multiple `sel:alg:sig` triples in
-the `s=` tag, one per key. -09 §10.9 joins them with `,` (all must pass) and `|`
+the `s=` tag, one per key. -11 §10.9 joins them with `,` (all must pass) and `|`
 (any group may pass; `,` binds tighter): offer a new algorithm beside an old one
 as `new:...|old:...`. `h=` has the same syntax (§9.3). Our signers emit one `,`
 list, and our verifiers refuse an `s=` of more than 8 items (local policy).
@@ -125,33 +129,61 @@ list, and our verifiers refuse an `s=` of more than 8 items (local policy).
 3. Check top signature coverage: no Message-Instance may have an m= above
    every signature's m= ("Message-Instance m=<x> is not signed").
 4. Verify the top MI's hashes against the live message, then undo each
-   Recipe and check each lower instance's hashes (-09 §14.7). Each hash-set
+   Recipe and check each lower instance's hashes (-11 §14.7). Each hash-set
    passes if both hashes match; `,` lists and `|` groups combine as for
    signatures below, and an unimplemented hash algorithm is a PERMERROR
-   member. A body Recipe of `"b": null` is a PERMERROR (-09 §13, §14.2):
-   `Message-Instance m=<x> has a null recipe`, checked right after that
-   instance's `recipe <path> is invalid` check, lowest m= first.
+   member. Below a body Recipe of `"b": null` (the Null Recipe) check
+   header hashes only: the earlier bodies cannot be rebuilt. A fault found
+   there (a forged header history, a malformed Recipe) is reported as that
+   fault.
 5. For each signature i=1..N (verify all, not just the outermost):
-   a. -09 §14.3: FAIL if t= is more than 1 day (86400 s) in the
+   a. -11 §14.3: FAIL if t= is more than 1 day (86400 s) in the
       future or more than 14 days (1209600 s) in the past.
    b. n= nonce must not exceed 64 characters.
    c. Build the signing input using only MI headers with m ≤ this sig's m=,
       and only DKIM2-Signature headers with i ≤ this sig's i=.
-6. -09 §14.4: Chain of Custody (table below).
-7. -09 §14.5, §14.6, signature by signature: for each s= item, the key, then
+6. -11 §14.4: Chain of Custody (table below).
+7. -11 §14.5, §14.6, signature by signature: for each s= item, the key, then
    the signature. An unimplemented algorithm (ML-DSA-44 included, for now) is
    a PERMERROR item; an unfetchable key TEMPERROR; an absent, revoked or
-   malformed key PERMERROR (an Ed25519 `p=` must be exactly 32 octets; an RSA
-   key under 1024 bits is `public key <s> too short`). Before counting TXT
+   malformed key PERMERROR (an Ed25519 `p=` must be exactly 32 octets; a
+   nistp384 `p=` must be the 97-octet uncompressed point, on the curve; an RSA
+   key under 1024 bits is `public key <s> too short`). A key type that does
+   not fit the algorithm is `public key <s> algorithm mismatch`. A
+   nistp384-sha384 signature is 96 octets, r then s; any other length is
+   `incorrect signature`. Before counting TXT
    records at the selector, drop those whose first tag is a `v=` other than
    `DKIM1`; more than one left is `has multiple records`. A bad signature FAIL. A `,` list passes if all
    items do (else TEMPERROR if every failure is one, else FAIL if any item
    fails, else PERMERROR); `|` groups pass if any does (else TEMPERROR, FAIL,
    PERMERROR, in that order).
-8. -09 §14.8: From must be Authentic (below).
+8. -11 §14.8: From must be Authentic (below).
+9. -11 §11.2: an instance above m=1 that changed the body changed From
+   (below).
+10. If every check passed, find each instance at or below some signature's
+   m= that has a Null Recipe (-11 §13.1, §14.2). A message without one is a
+   pass. The verifier has a list of domains whose Null Recipes this receiver
+   accepts, empty unless configured. The domain that set a Null Recipe is
+   the d= of the lowest i= signature whose m= is at or above the instance.
+   If every such domain is listed, the result is localpass, with the detail
+   `Message-Instance m=<x> has a null recipe`, x the lowest such instance.
+   If one is not listed, the result is `PERMERROR: Message-Instance m=<x>
+   has a null recipe`, x the lowest instance whose domain is not listed.
 ```
 
-Every error has an exact -09 text of the form `STATE: text`, e.g.
+The six result states are `pass`, `localpass`, `fail`, `permerror`,
+`temperror` and `none` (-11 §14.1). A `localpass` is a Correctly Transported
+DKIM2 Message that is not Fully Verified, whose Null Recipes this receiver
+accepts. Its detail has no `STATE:` prefix.
+Authentication-Results carries it as `dkim2=localpass`
+(draft-gondwana-dkim2-authres-03). A Null Recipe from a domain that is not
+listed is `dkim2=permerror`. Report tools and DSN handling have no accept
+list: the web validator, the browser verifier page and the DSN checks accept
+a Null Recipe from any domain (Perl `AcceptAnyLocalPass => 1`). That draft gives `header.d` as the `d=`
+of the `i=1` signature, and `header.i` only for a failure, as the `i=` of
+the signature at fault.
+
+Every error has an exact -11 text of the form `STATE: text`, e.g.
 `PERMERROR: DKIM2-Signature i=2 d= does not match the rt= of i=1`. A message
 with no DKIM2 header fields at all is result `none`, details `No DKIM2
 header fields found` (A-R `dkim2=none`), not an error. -09 renamed some
@@ -161,7 +193,7 @@ added `DKIM2-Signature i=1 has an exploded flag`, a field check made before
 any key fetch. `util/negative-vectors.sh` checks the strings across all five
 verifiers.
 
-### Relaxed domain match (-09 §7.2)
+### Relaxed domain match (-11 §7.2)
 
 `relaxed_match(p1, p2)` is asymmetric: only `p1` is shortened. If either
 is a domain literal (`[192.0.2.1]`), no match. Otherwise loop: if `p1 == p2`,
@@ -172,9 +204,9 @@ round, and `notexample.com` never matches `example.com`.
 Take a domain from an address as the text between the last `@` and the
 closing `>`, lowercased, with one trailing dot stripped (Postfix may record
 `<A@Example.COM.>`). A non-ASCII label is compared as its A-label (`xn--`
-Punycode, -09 §18); signers record `mf=`/`rt=` domains as A-labels.
+Punycode, -11 §18); signers record `mf=`/`rt=` domains as A-labels.
 
-### Chain of Custody (-09 §7.1, §14.4)
+### Chain of Custody (-11 §7.1, §14.4)
 
 Every failure is a FAIL (-08; -07 had PERMERROR). For each signature S with `mf=` that is not
 `<>` and no `nd=`: `relaxed_match(domain(mf), S.d)`, else
@@ -192,7 +224,7 @@ A top signature carrying `nd=` gives `DKIM2-Signature i=<N> unexpected nd=
 tag` inbound (a signer whose own `d=` is the `nd=` may still extend it), and
 `nd=` with `mf=` or `rt=` gives `... tag=mf was unexpected`.
 
-### From must be Authentic (-09 §11, §14.8)
+### From must be Authentic (-11 §11, §14.8)
 
 Let state k be the message as it was when Message-Instance m=k was the
 highest (state N is the message as received; state k−1 is state k with MI
@@ -243,7 +275,39 @@ no DNS lookup; with no callback it refuses. Otherwise the signer refuses
 with `From header field is not Authentic for d=<D>`
 (followed by the step-5 reason when the policy refused it).
 
-### The `exploded` flag (-09 §12.5)
+### A body change needs a From change (-11 §11.2)
+
+A hop that changes the body of a DKIM2 message, and records the change with
+a body Recipe other than the Null Recipe, must change From in the same
+Message-Instance. The check applies to each instance k ≥ 2 whose Recipe has
+a `b` that is not `null` and has no `from` key in `h` (compared without
+regard to case). m=1 is exempt.
+
+The verifier runs this check last, after the From Authentic check of every
+signature, so any earlier error is the one reported. It takes signatures in
+ascending `i=` and instances in ascending `m=`. The responsible signature
+for instance k is the lowest `i=` whose `m=` is at least k. The error is
+
+```
+PERMERROR: Message-Instance m=<k> From header field is unchanged
+```
+
+Our implementations pass an instance that keeps From when the From at
+state k is already Authentic for the responsible signature's `d=` (steps
+1 to 5 above, policy lookup included). A domain that edits the body of its
+own users' mail keeps their From. The draft's text has no such exception:
+this is a decision of ours that goes beyond it. A lookup failure in that
+test is `TEMPERROR: DKIM2-Signature i=<i> policy for <dom> unavailable`.
+A change of From in a later instance does not satisfy the rule, even under
+the same signature.
+
+The signer applies the same rule to the instances above the highest signed
+`m=` and refuses with `Message-Instance m=<k> From header field is
+unchanged`. It signs when the message's current From is Authentic for its
+own `d=` and every later unsigned instance kept From. The verifier does not
+check instances above every signature's `m=`.
+
+### The `exploded` flag (-11 §12.5)
 
 Above i=1 a signer adds `exploded` to `f=` when it was asked to, or when
 `rt=` holds more than one address; at i=1 it never does. A list manager
@@ -268,16 +332,29 @@ of one that does not check out. All four signers (Python, Go, C, Perl) do this;
   chain ..."), exit non-zero and emit no new signature. A message with no
   DKIM2 headers is just signed.
 - **Null body Recipe.** A signature's `m=` is the highest instance at
-  signing time (-09 §10.2), so a DKIM2-Signature with `m=k` covers instances
+  signing time (-11 §10.2), so a DKIM2-Signature with `m=k` covers instances
   1..k, and "unsigned" means an instance whose `m=` is above the highest
-  `m=` of every valid upstream signature. Since -09 every signer (Perl,
+  `m=` of every valid upstream signature. Every signer (Perl,
   Python, Go, C) signs over this hop's own unsigned instances whose body
   Recipe is `"b": null`, at the top or under another unsigned instance
-  (`null-top`, `null-below-unsigned-top`, `mi-only-null`): the message will
-  PERMERROR downstream, but this hop's header changes are signed. A null
-  that arrived already signed (`null-top-signed`, `null-below-signed`) fails
-  the upstream verification and is refused like any broken chain (the gate
-  reason is `upstream-chain`). `--allow-null-body-recipe` (Go:
+  (`null-top`, `null-below-unsigned-top`, `mi-only-null`): this hop's
+  header changes are signed. Receivers that list the signing domain report
+  `localpass`, and every other receiver reports the PERMERROR. A null
+  that arrived already signed (`null-top-signed`, `null-below-signed`) is
+  verified with the signer's accept list (-11 §13.1, §14.2):
+  `--accept-localpass DOMAIN` (repeatable; Go
+  `-accept-localpass`, Perl Verifier and Gate `AcceptLocalPass`, Python and C
+  `accept_localpass`) lists the domains whose nulls this hop accepts.
+  The domain that set a null is the `d=` of the lowest `i=` signature whose
+  `m=` is at or above the instance. Match it exactly, ignoring ASCII case
+  and one trailing dot; a listed domain does not cover its subdomains. A
+  `localpass` upstream chain is signed over as a `pass` is. For
+  an unlisted domain refuse with `not signing: upstream DKIM2 chain
+  result=permerror (PERMERROR: Message-Instance m=<x> has a null recipe),
+  set by <domain>` (the gate
+  reason is `upstream-chain`). `dkim2verify` takes the same option, prints
+  `localpass (...)` and exits 0 for a `localpass`.
+  `--allow-null-body-recipe` (Go:
   `-allow-null-body-recipe`; Python `allow_null_body_recipe`, Go
   `SignOptions.AllowNullBodyRecipe`, C `allow_null_body_recipe`) is a
   deprecated no-op that warns when set. The upstream signatures must still
@@ -308,7 +385,7 @@ of one that does not check out. All four signers (Python, Go, C, Perl) do this;
   Message-Instances but no DKIM2-Signature (Mailman does this for an unsigned
   post) gives a chain with m=1 and m=2 and no i=1. That is signable: verify
   the Recipes, then sign i=1 over the highest m=. An instance below the
-  highest signed m= need not be referenced by any signature; -09 §14 only
+  highest signed m= need not be referenced by any signature; -11 §14 only
   forbids an instance with an m= higher than every signature's.
 - **From Authentic.** A signer that originates (no DKIM2-Signature yet) or
   signs over an unsigned instance that changed From checks From against its
@@ -316,6 +393,10 @@ of one that does not check out. All four signers (Python, Go, C, Perl) do this;
   refuses with `From header field is not Authentic for d=<D>`.
   The gate's verification of the unsigned top instances does not apply the
   verifier's From check: the signer's own check covers them.
+- **From changed with the body.** A signer refuses an unsigned instance
+  above m=1 that changed the body and kept a From that is not Authentic
+  for its own `d=`: `Message-Instance m=<k> From header field is unchanged`
+  (see "A body change needs a From change").
 - **The `nd=` bridge rule.** When the top DKIM2-Signature carries `nd=` (a §12.3
   bridge), the signer may extend the chain only if `nd=` equals its own
   signing `d=` (case-insensitive). Otherwise refuse: "not signing: top
@@ -354,7 +435,7 @@ type SignOptions struct {
 }
 
 type VerifyOptions struct {
-    MailFrom           string   // optional -09 §14.4 envelope check
+    MailFrom           string   // optional -11 §14.4 envelope check
     RcptTo             []string
     SkipTimestampCheck bool     // for testing with old messages
 }
@@ -411,7 +492,7 @@ the `Mail::DKIM2` module's POD.
 my $signer = Mail::DKIM2::Signer->new(
     Domain    => 'example.com',
     Selector  => 'sel1',
-    Key       => $privkey_object,   # Crypt::PK::RSA or Crypt::PK::Ed25519
+    Key       => $privkey_object,   # Crypt::PK::RSA, ::Ed25519 or ::ECC (P-384)
     MailFrom  => '<sender@example.com>',
     RcptTo    => ['<rcpt@example.com>'],
     Timestamp => $unix_ts,          # optional
@@ -422,17 +503,19 @@ my $header = $signer->as_string();  # "DKIM2-Signature: ..."
 # Verification
 my $v = Mail::DKIM2::Verifier->new(
     SkipTimestampCheck => 1,        # for testing
+    AcceptLocalPass    => ['lists.example.org'],  # optional; Null Recipes from these d= are localpass
     PubkeyCallback     => sub { my ($sig, $idx, $verifier) = @_; return $pubkey_obj; },
 )->load($message_text);
-print $v->result();         # 'pass', 'fail', 'none', 'permerror', 'temperror'
+print $v->result();         # 'pass', 'localpass', 'fail', 'none', 'permerror', 'temperror'
 print $v->result_detail();  # human-readable detail
-my $top = $v->top_signature;  # for Authentication-Results header.d / header.i
+my $origin = $v->chain->signature(1);  # its domain is Authentication-Results header.d
+my $failed = $v->failure_sequence;     # header.i; undef unless a signature is at fault
 ```
 
 Without `PubkeyCallback` the Verifier looks keys up in DNS through a
 `Net::DNS::Resolver` (the `Resolver` option). The callback receives the
 `Mail::DKIM2::Signature`, the s= item index, and the verifier; return a
-`Crypt::PK::RSA` or `Crypt::PK::Ed25519` object, undef to skip, or fall back to
+`Crypt::PK::RSA`, `Crypt::PK::Ed25519` or `Crypt::PK::ECC` object, undef to skip, or fall back to
 `$verifier->fetch_public_key($sig, $idx)`.
 
 CLI: `perl/bin/dkim2sign` and `perl/bin/dkim2verify --dns-json dns.json`.
@@ -465,7 +548,7 @@ dkim2_ctx_t vctx = {0};
 vctx.skip_timestamp_check = 1;   // for testing
 dkim2_verify_result_t result;
 dkim2_do_verify(&vctx, &result);
-// result.status: DKIM2_OK, DKIM2_FAIL, DKIM2_PERMERROR, DKIM2_TEMPERROR
+// result.status: DKIM2_OK, DKIM2_LOCALPASS, DKIM2_FAIL, DKIM2_PERMERROR, DKIM2_TEMPERROR
 // result.message: human-readable string
 ```
 
@@ -481,13 +564,22 @@ DKIM2 uses standard DKIM1 DNS TXT records.  Supported algorithms:
 
 - **Ed25519** (recommended): 32-byte keys, fast, small signatures
 - **RSA-SHA256**: 2048-bit minimum recommended; 1024-bit supported but weak
+- **P-384-SHA384** (`nistp384-sha384`, -11 §3.4): ECDSA on P-384; `k=nistp384`,
+  `p=` is the 97-octet uncompressed point (0x04, x, y); the signature is the
+  96 octets r then s, not ASN.1 DER
 
 ```bash
 # Ed25519
 openssl genpkey -algorithm ed25519 -out sel1.ed25519.pem
-openssl pkey -in sel1.ed25519.pem -pubout | \
-  openssl pkey -pubin -outform DER | base64 | tr -d '\n'
+openssl pkey -in sel1.ed25519.pem -pubout -outform DER | \
+  tail -c 32 | base64 | tr -d '\n'
 # → publish as: v=DKIM1; k=ed25519; p=<base64>
+
+# P-384
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out sel1.p384.pem
+openssl pkey -in sel1.p384.pem -pubout -outform DER | \
+  tail -c 97 | base64 | tr -d '\n'
+# → publish as: v=DKIM1; k=nistp384; p=<base64>
 
 # RSA-2048
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out sel1.rsa.pem
@@ -558,7 +650,7 @@ headers that MTA injects/rewrites at that hop, and keep transient ones out of th
 signed message. The reflector in this repo hit this with `Delivered-To`; see
 `deploy/postfix-dkim2-reflect.master.cf` for the `pipe(8)` transport that avoids it.
 
-### Signing an MTA's own bounces (-09 §16) — EXPERIMENTAL
+### Signing an MTA's own bounces (-11 §16) — EXPERIMENTAL
 
 DKIM2 §16 expects a bounce/DSN to be signed like any other outbound message,
 but most MTAs run no milters or content filters on the bounces they generate
@@ -582,7 +674,7 @@ different addresses:
 
 Since -08 no DSN may be generated or propagated for a message whose top
 `mf=` is `<>`, nor for one that is not Provisionally Verified (top signature
-valid and top MI hashes match, -09 §13.2). The copy-pasteable Postfix recipe
+valid and top MI hashes match, -11 §13.2). The copy-pasteable Postfix recipe
 (`internal_mail_filter_classes = bounce` + an outbound-only
 `non_smtpd_milters`, plus the routing map) and the §16
 conformance notes/limits live in `deploy/SERVER.md`, under "Signing
@@ -590,7 +682,7 @@ Postfix-generated (delayed) DKIM2 bounces".
 
 ---
 
-## Recipe field (-09 §5 — undo support)
+## Recipe field (-11 §5 — undo support)
 
 The optional `r=` tag in the MI header carries a base64-encoded JSON structure
 describing how to reconstruct the previous message state from the current one.  This
@@ -611,8 +703,9 @@ Recipe structure:
 
 `h` maps a header field name to the steps that rebuild that field's previous
 instances (an empty list: the field did not exist); `b` rebuilds the previous
-body lines, or is `null` when the previous body is not recoverable (a
-PERMERROR at verifiers since -09). Each
+body lines, or is `null` when the previous body is not recoverable (the
+Null Recipe: `localpass` at a verifier that lists the signing domain, a
+PERMERROR at any other). Each
 step is an object with exactly one key:
 
 - `"c": [from, to]` copies current lines (or field instances) from..to,
@@ -623,7 +716,7 @@ step is an object with exactly one key:
   the raw octets (padded, zero pad bits, decoded value without CR or LF).
   `"u"` replaces the -06 `"b"` step, which is now an unknown key.
 
-Every key is lower case (-09 §5): a key with a capital letter, or one given
+Every key is lower case (-11 §5): a key with a capital letter, or one given
 twice, makes the whole document
 `PERMERROR: Message-Instance m=<x> contains invalid JSON`, as do JSON that
 does not parse, a number with a fraction or exponent, and an `h` or `b` of the
@@ -648,6 +741,13 @@ The `python/tests/expected/` directory contains signed `.eml` files covering:
 - DSN (null sender `<>`)
 - Empty body
 - Duplicate headers
+
+`vectors/spec-11.json` lists the messages under `vectors/spec-11/` that pin
+the -11 changes, each with the `result` and `detail` every verifier must
+report: `nistp384-sha384`, `localpass`, and the From change with a body
+change. A case's `accept_localpass` is the verifier's accept list (absent:
+empty). The `localpass` and `null-recipe-unlisted` cases use the same
+message with two lists.
 
 Use these to validate a new implementation before integrating with live traffic.  The
 shared `dns.json` and `keys/` directory provides the key material used by all

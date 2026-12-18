@@ -27,6 +27,8 @@ typedef struct {
     int no_prefetch;    /* look each key up only when it is needed */
     size_t chunk;       /* feed the planned walk the body this many bytes at
                            a time (0: in one go) -- tests */
+    char **accept_localpass;    /* as dkim2_ctx_t accept_localpass */
+    int accept_any_localpass;   /* as dkim2_ctx_t accept_any_localpass */
 } dkim2_verify_opts_t;
 
 /* dkim2_verify_message with options; opts NULL = the defaults. */

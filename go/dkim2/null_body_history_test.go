@@ -10,8 +10,8 @@ import (
 )
 
 // A null "b" Recipe means the previous BODY cannot be recreated.  Signed, it
-// is a PERMERROR (contract E2); in a signer's own view of an unsigned null
-// the header history below it can still be checked, and is.  These tests
+// makes a message that otherwise verifies localpass (§13.1); the header
+// history below it can still be checked, and is.  These tests
 // build chains whose top instance carries a null body Recipe over a
 // genuinely signed lower chain.
 
@@ -94,6 +94,30 @@ func subjectTag(hs []Header) []Header {
 
 const subjRecipe = `{"h":{"subject":[{"d":["hello"]}]},"b":null}`
 
+// ownFrom is subjectTag plus the m=2 hop's own address in From, and
+// ownFromRecipe the Recipe for both with the body change (§11.2).
+func ownFrom(hs []Header) []Header {
+	out := subjectTag(hs)
+	for i, h := range out {
+		if strings.EqualFold(h.Name, "from") {
+			out[i] = Header{Name: "From", Value: " List <list@test2.dkim2.com>",
+				Raw: "From: List <list@test2.dkim2.com>\r\n"}
+		}
+	}
+	return out
+}
+
+const ownFromRecipe = `{"h":{"subject":[{"d":["hello"]}],"from":[{"d":["Sender <sender@test1.dkim2.com>"]}]},"b":[{"d":["body line"]}]}`
+
+func expectLocalPass(t *testing.T, msg []byte, m int) {
+	t.Helper()
+	state, detail := Outcome(VerifyFull(bytes.NewReader(msg), &JSONKeyFetcher{Path: "../../dns.json"},
+		VerifyOptions{SkipTimestampCheck: true, AcceptLocalPass: []string{"test2.dkim2.com", "test3.dkim2.com"}}))
+	if want := fmt.Sprintf("Message-Instance m=%d has a null recipe", m); state != "localpass" || detail != want {
+		t.Fatalf("got %s %q, want localpass %q", state, detail, want)
+	}
+}
+
 func fullVerify(t *testing.T, msg []byte) ([]VerifyResult, error) {
 	t.Helper()
 	f := &JSONKeyFetcher{Path: "../../dns.json"}
@@ -133,18 +157,16 @@ func expectFail(t *testing.T, msg []byte, want string) {
 	}
 }
 
-// -09 (contract E2): a null body Recipe is a PERMERROR naming its instance,
-// ahead of anything the walk would find below it.
-func TestNullBodyAtM2OverSignedM1IsPermerror(t *testing.T) {
-	expectFail(t, nullHop(t, nullHopBase(t), subjectTag, "new body\r\n", subjRecipe),
-		"PERMERROR: Message-Instance m=2 has a null recipe")
+// A signed null body Recipe on a chain that verifies is localpass, naming
+// its instance.
+func TestNullBodyAtM2OverSignedM1IsLocalPass(t *testing.T) {
+	expectLocalPass(t, nullHop(t, nullHopBase(t), subjectTag, "new body\r\n", subjRecipe), 2)
 }
 
-func TestNullBodyAtM3OverNormalM2IsPermerror(t *testing.T) {
-	m2 := nullHop(t, nullHopBase(t), subjectTag, "second body\r\n",
-		`{"h":{"subject":[{"d":["hello"]}]},"b":[{"d":["body line"]}]}`)
-	expectFail(t, nullHop(t, m2, func(h []Header) []Header { return h }, "third body\r\n",
-		`{"b":null}`), "PERMERROR: Message-Instance m=3 has a null recipe")
+func TestNullBodyAtM3OverNormalM2IsLocalPass(t *testing.T) {
+	m2 := nullHop(t, nullHopBase(t), ownFrom, "second body\r\n", ownFromRecipe)
+	expectLocalPass(t, nullHop(t, m2, func(h []Header) []Header { return h }, "third body\r\n",
+		`{"b":null}`), 3)
 }
 
 // outboundErr verifies msg as its next signer does (Outbound): an unsigned
@@ -174,9 +196,9 @@ func TestNullBodyForgedHistoryBelowNullFails(t *testing.T) {
 		return hs
 	}
 	m := nullHop(t, nullHopBase(t), forge, "new body\r\n", subjRecipe)
-	// Signed, the null is the result; unsigned (the signer's view), the
-	// forged history below it is.
-	expectFail(t, m, "PERMERROR: Message-Instance m=2 has a null recipe")
+	// The forged history below the null is the result, signed or unsigned
+	// (the signer's view).
+	expectFail(t, m, "FAIL: Message-Instance m=1 header hash sha256 mismatch")
 	if got := outboundErr(t, dropTopSig(t, m)); !strings.Contains(got, "FAIL: Message-Instance m=1 header hash sha256 mismatch") {
 		t.Fatalf("outbound: got %q", got)
 	}
@@ -184,7 +206,7 @@ func TestNullBodyForgedHistoryBelowNullFails(t *testing.T) {
 
 func TestNullBodyHeaderRecipeNotApplyingFails(t *testing.T) {
 	m := nullHop(t, nullHopBase(t), subjectTag, "new body\r\n", `{"h":{"subject":[{"c":[1,9]}]},"b":null}`)
-	expectFail(t, m, "PERMERROR: Message-Instance m=2 has a null recipe")
+	expectFail(t, m, "PERMERROR: Message-Instance m=2 contains invalid JSON")
 	if got := outboundErr(t, dropTopSig(t, m)); !strings.Contains(got, "contains invalid JSON") {
 		t.Fatalf("outbound: got %q", got)
 	}
@@ -227,10 +249,9 @@ func subjectTag2(hs []Header) []Header {
 
 const ordinaryOverNull = `{"h":{"subject":[{"d":["[list] hello"]}]}}`
 
-func TestNullBelowOrdinaryInstanceIsPermerror(t *testing.T) {
+func TestNullBelowOrdinaryInstanceIsLocalPass(t *testing.T) {
 	m2 := nullHop(t, nullHopBase(t), subjectTag, "new body\r\n", subjRecipe)
-	expectFail(t, nullHop(t, m2, subjectTag2, "new body\r\n", ordinaryOverNull),
-		"PERMERROR: Message-Instance m=2 has a null recipe")
+	expectLocalPass(t, nullHop(t, m2, subjectTag2, "new body\r\n", ordinaryOverNull), 2)
 }
 
 func TestNullBelowOrdinaryInstanceForgedFails(t *testing.T) {

@@ -18,10 +18,11 @@ selector=default
 # Path to PEM-encoded private key (required for mode s)
 privkey=/etc/dkim2/private.pem
 
-# Signing algorithm: ed25519-sha256 (default) or rsa-sha256
+# Signing algorithm: ed25519-sha256 (default), rsa-sha256 or
+# nistp384-sha384 (a P-384 key)
 alg=ed25519-sha256
 
-# From domains above domain= that domain= may sign for (draft -09 §12.4,
+# From domains above domain= that domain= may sign for (draft -11 §12.4,
 # a d= below the From domain). Repeat the line for each; with none, a From
 # in a parent domain is refused. The signer makes no DNS lookup for this.
 # parent_from=example.org
@@ -32,7 +33,18 @@ alg=ed25519-sha256
 # Signer gate (mode s): a message already carrying a DKIM2 chain is verified
 # before it is extended, and delivered UNSIGNED (logged) if the chain does not
 # verify. A null body Recipe on a Message-Instance no DKIM2-Signature covers yet
-# (this host's own, e.g. a list manager's) is signed over; a null an upstream
-# domain already signed fails the check and is refused. Keys for the check
-# come from DNS. allow_null_body_recipe is deprecated (draft -09) and does
-# nothing; setting it to 1 only logs a warning.
+# (this host's own, e.g. a list manager's) is signed over. A null an upstream
+# domain already signed (draft -11 §13.1) is signed over only when that domain
+# has an accept_localpass= line; otherwise the chain is a PERMERROR and the
+# message is rejected 550 5.7.1. Keys for the check come from DNS. allow_null_body_recipe is deprecated (draft -09) and
+# does nothing; setting it to 1 only logs a warning.
+
+# Domains whose signed null body Recipes are accepted (draft -11 §13.1,
+# §14.2). The domain is the d= of the DKIM2-Signature that first covered the
+# Message-Instance; it matches exactly (no subdomains). Repeat the line for
+# each.
+# Mode v: a message that verifies and whose null body Recipes were all set by
+# these domains is accepted and reported as dkim2=localpass. A null body
+# Recipe set by any other domain is dkim2=permerror, rejected 550 5.7.1.
+# Mode s: the signer signs over a null body Recipe set by these domains only.
+# accept_localpass=filter.example.net
