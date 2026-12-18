@@ -943,8 +943,8 @@ def compute_signature(mi_headers: list[str], sig_headers: list[str],
         mi_headers: Existing Message-Instance headers (as full header strings)
         sig_headers: Existing DKIM2-Signature headers (as full header strings)
         incomplete_sig: The DKIM2-Signature being created, with s= tag empty
-        private_key: Private key object (RSA or Ed25519)
-        algorithm: "rsa" or "ed25519"
+        private_key: Private key object (RSA, Ed25519 or P-384)
+        algorithm: the s= algorithm name ("rsa-sha256", ...)
 
     Returns:
         Raw signature bytes.
@@ -961,6 +961,13 @@ def compute_signature(mi_headers: list[str], sig_headers: list[str],
     # Canonicalize each header; each already ends in CRLF per spec Section 12.8
     canon = [canonicalize_sig_header(h) for h in ordered]
     data = b"".join(canon)
+
+    if algorithm == "nistp384-sha384":
+        # ECDSA over SHA-384 of the data; the value is r || s, 48 octets
+        # each (-11 §3.4), not the ASN.1 DER the library gives.
+        r, s = utils.decode_dss_signature(
+            private_key.sign(data, ec.ECDSA(hashes.SHA384())))
+        return r.to_bytes(48, "big") + s.to_bytes(48, "big")
 
     # Hash with SHA-256
     digest = hashlib.sha256(data).digest()
@@ -1067,6 +1074,9 @@ def load_private_key(keyfile: str) -> tuple:
         return key, "ed25519-sha256"
     elif isinstance(key, rsa.RSAPrivateKey):
         return key, "rsa-sha256"
+    elif (isinstance(key, ec.EllipticCurvePrivateKey)
+          and isinstance(key.curve, ec.SECP384R1)):
+        return key, "nistp384-sha384"
     else:
         raise ValueError(f"Unsupported key type: {type(key)}")
 

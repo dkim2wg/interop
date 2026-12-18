@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +149,8 @@ def lookup_public_key(domain: str, selector: str, dns_data):
     character-strings of one RR, concatenated with nothing between them
     (dkim2-dns-00 §3.4.2.2). More than one TXT record is an error.
 
-    Returns (key_object, key_type) with key_type "rsa" or "ed25519".
+    Returns (key_object, key_type) with key_type "rsa", "ed25519" or
+    "nistp384".
     Raises KeyError if there is no record (absent key), KeyRecordError if
     the record exists but MUST NOT be used, DNSTempError if a live lookup
     could not be completed.
@@ -201,7 +202,7 @@ def _parse_key_txt(txt: str):
     if p == "":
         raise KeyRecordError("has been revoked")
     key_type = tags.get("k", "rsa")
-    if key_type not in ("rsa", "ed25519"):
+    if key_type not in ("rsa", "ed25519", "nistp384"):
         raise KeyRecordError("algorithm mismatch")
     pub_bytes = _b64decode_strict(p)
     if not pub_bytes:
@@ -217,6 +218,17 @@ def _parse_key_txt(txt: str):
             raise KeyRecordError("is malformed")
         try:
             return ed25519.Ed25519PublicKey.from_public_bytes(pub_bytes), "ed25519"
+        except ValueError:
+            raise KeyRecordError("is malformed")
+    if key_type == "nistp384":
+        # Exactly the 97-octet uncompressed point, 0x04 || x || y, on the
+        # curve (dkim2-dns-04 §4.3); a compressed point or a DER
+        # SubjectPublicKeyInfo is malformed.
+        if len(pub_bytes) != 97 or pub_bytes[0] != 4:
+            raise KeyRecordError("is malformed")
+        try:
+            return ec.EllipticCurvePublicKey.from_encoded_point(
+                ec.SECP384R1(), pub_bytes), "nistp384"
         except ValueError:
             raise KeyRecordError("is malformed")
     # RSA: DER-encoded SubjectPublicKeyInfo, which must hold an RSA key of
@@ -933,7 +945,8 @@ MAX_FUTURE = 24 * 3600
 # "mldsa44-ed25519-sha512" and any other name, is an algorithm we have not
 # implemented, a PERMERROR item (§14.6 step 4) that a "|" group can
 # override.  Names are case-sensitive (§2.14).
-SIG_ALGS = {"rsa-sha256": "rsa", "ed25519-sha256": "ed25519"}
+SIG_ALGS = {"rsa-sha256": "rsa", "ed25519-sha256": "ed25519",
+            "nistp384-sha384": "nistp384"}
 
 
 def _blank_signature_values(sig_hdr: str) -> str:
@@ -1096,7 +1109,6 @@ def verify_dkim2_signature(sig_hdr: str, mi_headers: list[str],
 
     canon = [canonicalize_sig_header(h) for h in ordered]
     data = b"".join(canon)
-    digest = hashlib.sha256(data).digest()
 
     # -09 §14.5 and §14.6 as one step (contract D3, amending C9): every
     # sig-set, in s= order, gets its own result -- its key, then its
@@ -1104,7 +1116,7 @@ def verify_dkim2_signature(sig_hdr: str, mi_headers: list[str],
     # item is skipped, so the result does not depend on the order.
     who = f"DKIM2-Signature i={i_val}"
     groups = [[_sig_item_result(who, d_val, sel, alg, _b64decode_strict(val),
-                                digest, dns_data)
+                                data, dns_data)
                for sel, alg, val in group]
               for group in _sig_groups(_extract_tag(value, "s"))]
     err = _combine(groups, f"FAIL: {who} no group of signatures passed")
@@ -1112,7 +1124,7 @@ def verify_dkim2_signature(sig_hdr: str, mi_headers: list[str],
 
 
 def _sig_item_result(who: str, d_val: str, selector: str, algorithm: str,
-                     sig_bytes: bytes, digest: bytes, dns_data):
+                     sig_bytes: bytes, data: bytes, dns_data):
     """(state, error) for one sig-set (-09 §14.6 steps 3-4, contract D3):
     an algorithm we have not implemented is a PERMERROR, and no key is
     fetched for it; a key that cannot be fetched or used gives its §14.5
@@ -1130,10 +1142,20 @@ def _sig_item_result(who: str, d_val: str, selector: str, algorithm: str,
     if SIG_ALGS[algorithm] != key_type:
         return "permerror", f"PERMERROR: {who} public key {selector} algorithm mismatch"
     try:
-        if key_type == "ed25519":
-            public_key.verify(sig_bytes, digest)
+        if key_type == "nistp384":
+            # r || s, 48 octets each (-11 §3.4), not the ASN.1 DER the
+            # library takes.
+            if sig_bytes is None or len(sig_bytes) != 96:
+                raise ValueError("not a 96-octet signature")
+            der = utils.encode_dss_signature(
+                int.from_bytes(sig_bytes[:48], "big"),
+                int.from_bytes(sig_bytes[48:], "big"))
+            public_key.verify(der, data, ec.ECDSA(hashes.SHA384()))
+        elif key_type == "ed25519":
+            public_key.verify(sig_bytes, hashlib.sha256(data).digest())
         else:
-            public_key.verify(sig_bytes, digest, padding.PKCS1v15(),
+            public_key.verify(sig_bytes, hashlib.sha256(data).digest(),
+                              padding.PKCS1v15(),
                               utils.Prehashed(hashes.SHA256()))
     except Exception:
         return "fail", f"FAIL: {who} selector {selector} incorrect signature"
