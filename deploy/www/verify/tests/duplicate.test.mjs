@@ -16,7 +16,7 @@ test('duplicate selector is permerror', () => {
 });
 
 test('duplicate selector is case-insensitive', () => {
-  // Selector is a Domain (§3.6); DNS names are case-insensitive
+  // Selector is a Domain (§3.7); DNS names are case-insensitive
   const items = [{ selector: 'Sel1', alg: 'rsa-sha256' }, { selector: 'sel1', alg: 'ed25519-sha256' }];
   const errs = checkSignatureDuplicates(items, 1);
   assert.equal(errs.length, 1);

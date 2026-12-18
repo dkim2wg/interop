@@ -14,15 +14,29 @@ const { renderReport } = await import('../report.js');
 
 const render = (rep) => { const out = new El('div'); renderReport(rep, out); return out; };
 
-// -09 (contract E2): a null body Recipe is a PERMERROR, so a pass is always
-// fully verified, and the page no longer has a "not fully verified" note.
+// A pass is always fully verified (a Null Recipe makes it a localpass or a
+// PERMERROR), so the page has no "not fully verified" note.
 test('E2: no "not fully verified" note, whatever fullyVerified says', () => {
   for (const rep of [{ overall: 'pass', fullyVerified: false, summary: 's' }, { overall: 'pass', fullyVerified: true },
-    { overall: 'permerror', fullyVerified: false, summary: 'PERMERROR: Message-Instance m=2 has a null recipe' }]) {
+    { overall: 'localpass', fullyVerified: false, summary: 'Message-Instance m=2 has a null recipe' }]) {
     const out = render({ levels: [], ...rep });
     assert.equal(out.children[0].textContent, 'Overall: ' + rep.overall);
     assert.doesNotMatch(out.text, /fully verified/i);
   }
+});
+
+test('a localpass is amber, and says which instance has the Null Recipe and who set it', () => {
+  const out = render({
+    overall: 'localpass', fullyVerified: false, summary: 'Message-Instance m=2 has a null recipe', errors: [],
+    nullRecipes: [{ m: 2, domain: 'example.org' }, { m: 3, domain: 'example.net' }],
+    levels: [{ kind: 'instance', m: 2, result: 'localpass', detail: 'Message-Instance m=2 has a null recipe', tags: [] }],
+  });
+  assert.equal(out.children[0].textContent, 'Overall: localpass');
+  assert.match(out.children[0].className, /\bwarn\b/);
+  assert.match(out.children[1].textContent,
+    /^Local pass: verifies, but Message-Instance m=2 has a Null Recipe \(set by example\.org, example\.net\), so the earlier body cannot be checked\./);
+  assert.match(out.children[2].className, /\bwarn\b/);
+  assert.match(out.children[2].text, /Message-Instance m=2 — localpass/);
 });
 
 test('E1: a message with no DKIM2 header fields shows as none', () => {

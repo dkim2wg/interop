@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build re-signed null-body-Recipe fixtures for null-body.test.mjs (since
-draft -09, contract E2, every null body Recipe is a PERMERROR; these pin
-which instance is named, and that a fault below a null still wins).
+"""Build re-signed null-body-Recipe fixtures for null-body.test.mjs (a
+message that passes with a null body Recipe is localpass; these pin which
+instance is named, and that a fault below a null is reported as itself).
 Usage: build-null-fixtures.py <outdir>.  Reuses the chain builder in
 util/build-negative-vectors.py (imported, not modified), with the base
 message's From rewritten into the i=1 signing domain (test1.dkim2.com), so

@@ -1,7 +1,7 @@
 // Public-key and Domain Policy Record retrieval over DNS-over-HTTPS
 // (Cloudflare), and the parsing of both. Built from
-// draft-ietf-dkim-dkim2-spec-09 §3.7, §3.8, §14.5, §14.8 and
-// draft-ietf-dkim-dkim2-dns-03 (key records, the Domain Policy Record).
+// draft-ietf-dkim-dkim2-spec-11 §3.8, §3.9, §14.5, §14.8 and
+// draft-ietf-dkim-dkim2-dns-04 (key records, the Domain Policy Record).
 
 const DEFAULT_DOH = 'https://cloudflare-dns.com/dns-query';
 
@@ -28,7 +28,7 @@ const TAG_SPEC = /^[ \t\r\n]*([A-Za-z][A-Za-z0-9_]*)[ \t\r\n]*=([ \t\r\n]*(?:[\x
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$/;
 
 // §14.5: the Verifier MUST validate the key record and MUST NOT use
-// a malformed one. The whole record is a tag-list (dns-03), never
+// a malformed one. The whole record is a tag-list (dns-04), never
 // searched for p=: split on ";", skip empty specs (a trailing ";"), every
 // other spec is `[WSP] name [WSP] "=" value` with name ALPHA *(ALPHA /
 // DIGIT / "_"). Tag names are case sensitive (as DKIM1); a repeated name
@@ -48,7 +48,7 @@ export function parseKeyRecord(txt) {
   return { k: tags.has('k') ? tags.get('k') : 'rsa', p };
 }
 
-// The tag-list of a key record or Domain Policy Record (dns-03): a Map of
+// The tag-list of a key record or Domain Policy Record (dns-04): a Map of
 // tag name to its WSP-trimmed value, and the first tag's name. Throws
 // Error(err) on a spec that is not a tag, or a tag given twice.
 function parseRecordTags(txt, err) {
@@ -79,7 +79,7 @@ function firstTagV(txt) {
   return trimWsp(s.slice(k + 1, end < 0 ? s.length : end));
 }
 
-// §3.7 / dns-03: the key record among the TXT records at a selector name
+// §3.8 / dns-04: the key record among the TXT records at a selector name
 // (each RR's strings already joined). A record whose first tag is v= with
 // a value other than DKIM1 is ignored; one with no v= is kept (v= is
 // optional for keys), as is one that starts with something unparseable
@@ -92,7 +92,7 @@ export function selectKeyRecord(txts) {
   return parseKeyRecord(kept[0]);
 }
 
-// §3.8 / dns-03 the Domain Policy Record, from the TXT records at
+// §3.9 / dns-04 the Domain Policy Record, from the TXT records at
 // _domainkey.<domain> (each RR's strings already joined): 'open' (subdomains
 // may make the domain's From Authentic), 'strict', or 'multiple'. Only the
 // records whose first tag is v= with exactly the value DKIM1 count; none is
@@ -119,7 +119,7 @@ export function evaluatePolicy(txts) {
 // The record held by ONE TXT RR as DoH JSON presents it. Cloudflare gives
 // the RR in zone-file presentation form: each character-string quoted,
 // separated by a space, with \" \\ and \DDD escapes. The strings of one RR
-// are concatenated with nothing between them (dns-03). Some
+// are concatenated with nothing between them (dns-04). Some
 // resolvers give the data unquoted; that is taken as-is.
 export function txtData(data) {
   const s = String(data);
@@ -171,14 +171,14 @@ export async function fetchKey(selector, domain, opts = {}) {
   if (data.Status === 2) throw new Error('key-temperror'); // SERVFAIL
   if (data.Status === 3) throw new Error('key-notfound');  // NXDOMAIN
   // Only the TXT RRs (a CNAME on the way is not one). More than one
-  // record left once the non-DKIM1 ones are ignored is an error (§3.7,
+  // record left once the non-DKIM1 ones are ignored is an error (§3.8,
   // §14.5), even if they are identical.
   const answers = (data.Answer || []).filter((a) => a.type === 16);
   return selectKeyRecord(answers.map((a) => txtData(a.data)));
 }
 
 // The TXT records at _domainkey.<domain> (the Domain Policy Record's name,
-// §3.8), each RR's strings joined: [] for NXDOMAIN, no TXT record, or an
+// §3.9), each RR's strings joined: [] for NXDOMAIN, no TXT record, or an
 // HTTP 4xx (as for keys). Throws Error('policy-temperror') for a temporary
 // failure: a network error or timeout, an HTTP 5xx, SERVFAIL or any other
 // error RCODE, a truncated answer, or an answer that cannot be read.
