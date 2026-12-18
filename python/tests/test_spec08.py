@@ -156,7 +156,7 @@ def test_d6_one_bad_step_names_its_path(rj, path):
     _fails_with(_bad_recipe(rj), _step_invalid(path))
 
 
-# A header Recipe key that is not a header field name (ftext, -09 §5) makes
+# A header Recipe key that is not a header field name (ftext, -11 §5) makes
 # the whole Recipe invalid, before its steps are looked at.
 @pytest.mark.parametrize("rj", [
     b'{"h":{"x y":[{"z":1}]}}',

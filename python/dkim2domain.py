@@ -1,4 +1,4 @@
-"""Address domains and the relaxed domain match (draft-ietf-dkim-dkim2-spec-09
+"""Address domains and the relaxed domain match (draft-ietf-dkim-dkim2-spec-11
 §7.2, §18).
 
 Shared by the signer (mf=/rt= are recorded with A-label domains, and the From
@@ -125,7 +125,7 @@ MAX_FROM_LENGTH = 2048
 
 
 def from_mailbox(from_fields: list[bytes]) -> tuple[str, str | None]:
-    """-09 §11, §14.8 (contract E3.1 steps 1-2): classify the From header
+    """-11 §11, §14.8 (contract E3.1 steps 1-2): classify the From header
     fields of one state of the message.  Returns (kind, domain):
 
     - FROM_MANY: more than one From field, or a value with a "," outside
@@ -182,7 +182,7 @@ def from_mailbox(from_fields: list[bytes]) -> tuple[str, str | None]:
 
 
 def from_is_authentic(from_fields: list[bytes], d: str) -> bool:
-    """-09 §11, downward only: is the From header field Authentic for
+    """-11 §11, downward only: is the From header field Authentic for
     signing domain d with no Domain Policy Record lookup?  Exactly one
     mailbox (from_mailbox), not at a domain literal, whose domain
     relaxed-matches d (§7.2) once both are A-labels (§18).

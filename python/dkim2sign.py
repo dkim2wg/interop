@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DKIM2 signer - draft-ietf-dkim-dkim2-spec-09
+DKIM2 signer - draft-ietf-dkim-dkim2-spec-11
 
 Takes a raw email, selector, domain, and keyfile and produces a signed
 message with Message-Instance and DKIM2-Signature headers on stdout.
@@ -55,7 +55,7 @@ def b64json(obj) -> str:
 
 
 def to_rfc5321_path(addr: str) -> str:
-    """Wrap an address as an RFC5321 path for mf=/rt= (-09 §10.5/§10.6):
+    """Wrap an address as an RFC5321 path for mf=/rt= (-11 §10.5/§10.6):
     angle brackets MUST be present. Empty -> '<>'.  A non-ASCII domain is
     recorded as its A-label (§18); the local part and an ASCII or literal
     domain are left exactly as given."""
@@ -156,7 +156,7 @@ FIELD_TOO_LONG = "header field too long"
 # Canonicalization for header hash (Section 6.2)
 # ---------------------------------------------------------------------------
 
-# Headers to exclude from the header hash (-09 §4, §4.1).  -08 took
+# Headers to exclude from the header hash (-11 §4, §4.1).  -08 took
 # Auto-Submitted and VBR-Info off the list: they are hashed (contract D1).
 _EXCLUDED_PREFIXES = (b"x-", b"received-")
 _EXCLUDED_NAMES = {
@@ -225,7 +225,7 @@ def canonicalize_header_field(raw_hdr: bytes) -> bytes:
     return (name + ":" + value).encode("utf-8", errors="surrogateescape")
 
 
-# -09 §3.1: two hashing algorithms are defined. Verifiers MUST implement
+# -11 §3.1: two hashing algorithms are defined. Verifiers MUST implement
 # both; Signers MAY implement either or both (we default to sha256).
 HASH_ALGS = {
     "sha256": lambda data: hashlib.sha256(data).digest(),
@@ -363,7 +363,7 @@ def build_message_instance_from_hashes(headers: list[bytes],
     """build_message_instance() for a caller that has hashed the body
     already (BodyHasher): body_hashes maps each algorithm to the raw digest
     compute_body_hash() gives, in the order they go into h=."""
-    # -09 §9.3: one hash-set per algorithm, comma separated. An algorithm
+    # -11 §9.3: one hash-set per algorithm, comma separated. An algorithm
     # MUST NOT appear more than once, so the algorithms must be
     # de-duplicated by the caller (the CLI does this).
     sets = ",".join(
@@ -393,7 +393,7 @@ def build_message_instance_from_hashes(headers: list[bytes],
 def _lowercase_recipe_keys(recipe):
     """Every JSON object key in a Recipe, lowercased, for output.
 
-    draft -09 §5: keys MUST be lower case -- the top-level "h"/"b", the
+    draft -11 §5: keys MUST be lower case -- the top-level "h"/"b", the
     header field names inside "h" (matching against the message stays
     case-insensitive), and the step keys.  Values are left alone.
     """
@@ -410,7 +410,7 @@ def _lowercase_recipe_keys(recipe):
 # ---------------------------------------------------------------------------
 #
 # An intermediary that changes a message records how to get the previous
-# version back (draft -09 §5.1/§5.2).  A literal that is valid UTF-8 (ASCII
+# version back (draft -11 §5.1/§5.2).  A literal that is valid UTF-8 (ASCII
 # included) goes out as a "d" string; any other literal -- a Latin-1 or
 # EUC-KR line, say, which JSON text cannot carry -- as a "u" item, the
 # canonical base64 of its raw octets.
@@ -784,7 +784,7 @@ def canonicalize_sig_header(raw_hdr: str) -> bytes:
 def _extract_tag(header_value: str, tag: str) -> str | None:
     """Extract a tag value from a DKIM2-style tag-list header value.
 
-    -09 §8, §9, §10: tag names are case-sensitive and MUST be lower case,
+    -11 §8, §9, §10: tag names are case-sensitive and MUST be lower case,
     so a tag is matched exactly; "M=1" is an unknown tag, ignored (contract
     D10, reversing -07 decision 2).  FWS is permitted around the '=' and ';'
     separators.
@@ -800,7 +800,7 @@ def _extract_tag(header_value: str, tag: str) -> str | None:
 
 def _tag_names(header_value: str) -> list[str]:
     """Tag names in a tag-list value, in order, exactly as written (for
-    duplicate detection per -09 §8: 'Tags with duplicate names MUST NOT
+    duplicate detection per -11 §8: 'Tags with duplicate names MUST NOT
     occur'; "m" and "M" are different tags, contract D10)."""
     names = []
     for part in header_value.split(";"):
@@ -821,7 +821,7 @@ def _get_version_from_mi(hdr: str) -> int:
 def _mi_hashes(hdr: str) -> str | None:
     """Extract the h= hash set of a Message-Instance header, FWS removed.
 
-    Folding whitespace may appear inside the base64 hashes (-09 §2.12), so
+    Folding whitespace may appear inside the base64 hashes (-11 §2.12), so
     strip it before comparing two instances' hashes.
     """
     colon = hdr.find(":")
@@ -878,7 +878,7 @@ def chain_number_error(field: str, tag: str, v: str | None,
     1*DIGIT in ASCII, else a syntax error (also zero); at most two digits
     and 1..MAX_CHAIN_NUMBER, so "01" is 1; and no more than
     MAX_CHAIN_LENGTH, since each number names one hop.  The field is named by
-    its own number (a DKIM2-Signature by i=, a Message-Instance by m=, -09
+    its own number (a DKIM2-Signature by i=, a Message-Instance by m=, -11
     §14.2): `ident` is that value as written, defaulting to `v`."""
     if v is None:
         return None
@@ -949,7 +949,7 @@ def compute_signature(mi_headers: list[str], sig_headers: list[str],
     Returns:
         Raw signature bytes.
     """
-    # Per draft-ietf-dkim-dkim2-spec-09 Section 12.8:
+    # Per draft-ietf-dkim-dkim2-spec-11 Section 12.8:
     # 1. All MI headers in ascending v= order
     # 2. All prior DKIM2-Signature headers in ascending i= order
     # 3. The incomplete DKIM2-Signature being created
@@ -1004,10 +1004,10 @@ def build_dkim2_signature(mi_headers: list[str], sig_headers: list[str],
     """Build a complete DKIM2-Signature header.
 
     If next_domain is given, the signature carries an nd= tag for an imaginary
-    forwarding hop (-09 §12.3) and omits mf=/rt=. Otherwise it carries
-    mf=/rt= as usual. Any flags are emitted as an f= tag (-09 §10.10).
+    forwarding hop (-11 §12.3) and omits mf=/rt=. Otherwise it carries
+    mf=/rt= as usual. Any flags are emitted as an f= tag (-11 §10.10).
 
-    -09 §12.5: above i=1, "exploded" is added when it was requested
+    -11 §12.5: above i=1, "exploded" is added when it was requested
     (`exploded`) or rt= holds more than one address; at i=1 it MUST NOT be
     set, so a request -- or a caller-supplied "exploded" flag -- is dropped.
 
@@ -1016,7 +1016,7 @@ def build_dkim2_signature(mi_headers: list[str], sig_headers: list[str],
     if timestamp is None:
         timestamp = int(time.time())
 
-    # -09 §12.3: an nd= hop carries nd= instead of mf=/rt=.
+    # -11 §12.3: an nd= hop carries nd= instead of mf=/rt=.
     if next_domain:
         chain = f"nd={next_domain}"
     else:
@@ -1186,7 +1186,7 @@ def _extract_mi_recipe(mi_hdr: str):
 
 
 def _from_needs_check(existing_mi: list[str], existing_sig: list[str]) -> bool:
-    """-09 §12.4: the signer chooses d= so From is Authentic when it signs
+    """-11 §12.4: the signer chooses d= so From is Authentic when it signs
     the original message (no DKIM2-Signature yet), or when From was changed
     -- by a Message-Instance above the highest m= any signature covers,
     whose header Recipe has a "from" key."""
@@ -1240,7 +1240,7 @@ def _body_change_keeping_from(existing_mi: list[str], existing_sig: list[str]):
 
 def _from_refusal(from_fields: list[bytes], domain: str,
                   parent_from) -> str | None:
-    """-09 §12.4, contract E3.4: None if the From is Authentic for d=domain,
+    """-11 §12.4, contract E3.4: None if the From is Authentic for d=domain,
     else the refusal text.  The downward match signs; the upward match (d=
     below the From domain) signs only when parent_from(from_domain) says
     so.  No Domain Policy Record is looked up."""
@@ -1291,7 +1291,7 @@ def sign_message(source: "Source", selector: str, domain: str, keyfile: str,
     allow_null_body_recipe is deprecated and does nothing (signing over our
     own null is now the only behaviour); a true value warns once.
 
-    -09 §12.4: when the message is being signed for the first time, or a
+    -11 §12.4: when the message is being signed for the first time, or a
     Message-Instance no signature covers yet changed From, the From header
     field must be Authentic for `domain`, or SigningRefused is raised with
     "From header field is not Authentic for d=<domain>".  A From domain at
@@ -1302,7 +1302,7 @@ def sign_message(source: "Source", selector: str, domain: str, keyfile: str,
     parent_from that case is refused.  The signer looks no Domain Policy
     Record up.
 
-    exploded=True asks for the "exploded" flag (-09 §12.5): it is set above
+    exploded=True asks for the "exploded" flag (-11 §12.5): it is set above
     i=1 when requested or when rt= holds more than one address.
 
     skip_upstream_check=True bypasses the gate entirely, and
@@ -1444,7 +1444,7 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
     mi_hdr = build_message_instance_from_hashes(headers, body_hashes,
                                                 version=mi_version)
 
-    # -09 §12.1: a hop that leaves both hashes unchanged adds no new
+    # -11 §12.1: a hop that leaves both hashes unchanged adds no new
     # Message-Instance at all — it signs against the existing top instance and
     # reuses its m=.  Emitting an instance with identical hashes and no Recipe
     # is not forbidden, but §12.1 still calls it "most likely to be pointless
@@ -1472,7 +1472,7 @@ def sign_fields(headers: list[bytes], body_hashes: dict,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Sign an email with DKIM2 (draft-ietf-dkim-dkim2-spec-09)")
+        description="Sign an email with DKIM2 (draft-ietf-dkim-dkim2-spec-11)")
     parser.add_argument("message", help="Path to raw email file (- for stdin)")
     parser.add_argument("-s", "--selector", required=True,
                         help="DKIM2 selector name")
@@ -1493,16 +1493,16 @@ def main():
                         help="Signature flag (f=); repeatable")
     parser.add_argument("--exploded", action="store_true",
                         help="this hop sends copies to more than one address: "
-                             "set the exploded flag (-09 §12.5; never at i=1, "
+                             "set the exploded flag (-11 §12.5; never at i=1, "
                              "and set anyway when rt= has more than one "
                              "address)")
     parser.add_argument("--hash", dest="hash_algs", default="sha256",
                         choices=["sha256", "sha512", "both"],
                         help="hash algorithm(s) for the Message-Instance h= tag "
-                             "(-09 §3.1; default sha256)")
+                             "(-11 §3.1; default sha256)")
     parser.add_argument("--allow-null-body-recipe", action="store_true",
                         help="deprecated, does nothing: an unsigned null body "
-                             "Recipe is always signed over (-09)")
+                             "Recipe is always signed over")
     parser.add_argument("--accept-localpass", action="append", default=[],
                         metavar="DOMAIN", dest="accept_localpass",
                         help="accept a Null Recipe set by this d= "

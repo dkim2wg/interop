@@ -286,7 +286,7 @@ def test_a1_from_authentic():
     not_auth = "FAIL: DKIM2-Signature i=1 matching From is not authentic"
     _fails_with(_hop1(d="example.net", mailfrom="a@example.net",
                       skip_from_check=True), not_auth)
-    # -09 §14.8 (contract E3.1) names more than one address and a domain
+    # -11 §14.8 (contract E3.1) names more than one address and a domain
     # literal specifically.
     many = "FAIL: DKIM2-Signature i=1 From has more than one address"
     for frm, want in (("a@example.com, b@example.com", many),

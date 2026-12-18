@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DKIM2 message-instance undo - draft-ietf-dkim-dkim2-spec-09
+DKIM2 message-instance undo - draft-ietf-dkim-dkim2-spec-11
 
 Takes a signed email with Message-Instance headers containing recipes
 and reconstructs the message as it was at a previous version.
@@ -36,7 +36,7 @@ from dkim2sign import (
 class Unrecoverable(ValueError):
     """The previous body cannot be reconstructed *by design*.
 
-    -09 §5.2/§16.3: a present "b" that is JSON null is the upstream
+    -11 §5.2/§16.3: a present "b" that is JSON null is the upstream
     saying the previous body cannot be put back (a "null Recipe") -- distinct
     from an absent "b", which means the body was not modified. That is not a
     defect in the message, so it gets its own type: DSN propagation answers it
@@ -62,7 +62,7 @@ _UPPER = re.compile(r"[A-Z]")
 
 
 def _strict_keys(pairs):
-    """object_pairs_hook for Recipe JSON (-09 §5, contract D10): every key,
+    """object_pairs_hook for Recipe JSON (-11 §5, contract D10): every key,
     at any level, MUST be lower case, and a key given twice in one object
     (compared exactly) is a duplicate.  Either is a ValueError, as for any
     invalid JSON.  "Lower case" is judged on ASCII letters: header field
@@ -124,7 +124,7 @@ _FIELD_NAME = re.compile(r"[\x21-\x39\x3B-\x7E]+")
 class MalformedRecipe(ValueError):
     """The r= payload is valid JSON but is not a well-formed set of Recipes.
 
-    draft -09 §5: each step is an object with exactly one key, "c", "d" or
+    draft -11 §5: each step is an object with exactly one key, "c", "d" or
     "u"; a "c" step is exactly two integers 1 <= start <= end <= the number
     of items present, and each "c" start is greater than every preceding "c"
     end in the same list; "d" items are text with no CR or LF; "u" items are
@@ -150,7 +150,7 @@ def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-# draft -09 §5 schema: a "u" string must match all three patterns -- the
+# draft -11 §5 schema: a "u" string must match all three patterns -- the
 # base64 alphabet with at most two '=' at the end, a whole number of 4-char
 # groups, and zero pad bits ("QR==" decodes, but is not canonical).
 _U_PATTERNS = tuple(re.compile(p) for p in (
@@ -274,7 +274,7 @@ def validate_recipes(recipes) -> None:
             raise MalformedRecipe('"h" is not a JSON object')
         if not h:
             raise MalformedRecipe('"h" names no header fields')
-        # Each key is a header field name (-09 §5): ftext, so no WSP.
+        # Each key is a header field name (-11 §5): ftext, so no WSP.
         # "subject " is not a name, and name matching that drops WSP before
         # a colon would take it for Subject where a stricter verifier does
         # not: it is malformed, so that every verifier says the same.
@@ -536,7 +536,7 @@ def undo_message_instance(raw: bytes, target_version: int | None = None,
             print(f"  v={version}: applying recipes", file=sys.stderr)
 
         # Apply header Recipes
-        # -09 §5.1 disallows the null header Recipe: a present "h" that is
+        # -11 §5.1 disallows the null header Recipe: a present "h" that is
         # null is a syntax error (distinct from an absent "h", which means
         # the header fields were unchanged).
         if "h" in recipes and recipes["h"] is None:
@@ -660,7 +660,7 @@ def undo_message_instance(raw: bytes, target_version: int | None = None,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Undo DKIM2 message-instance changes (draft-ietf-dkim-dkim2-spec-09)")
+        description="Undo DKIM2 message-instance changes (draft-ietf-dkim-dkim2-spec-11)")
     parser.add_argument("message", help="Path to signed email file (- for stdin)")
     parser.add_argument("--target-version", type=int, default=None,
                         help="MI version to reconstruct back to (default: highest - 1)")

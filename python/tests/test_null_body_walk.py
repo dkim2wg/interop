@@ -1,4 +1,4 @@
-"""Header-history walk past a null body Recipe (-07 §5.2; -09 §13).
+"""Header-history walk past a null body Recipe (-07 §5.2; -11 §13).
 
 A null body Recipe means the previous *body* cannot be recreated; header
 Recipes are mandatory, so the header history below the null is still undone
