@@ -112,12 +112,14 @@ want_text() {
     recipe-b-before-h.eml)   echo "PERMERROR: Message-Instance m=2 recipe b[1] is invalid" ;;
     malformed-json-r.eml|recipe-*.eml)
                              echo "PERMERROR: Message-Instance m=2 contains invalid JSON" ;;
-    # -09 (E2): a null body Recipe is a PERMERROR naming the instance that
-    # holds it, a section 14.2 check: ahead of a forged history below it.
-    null-body.eml|null-below.eml|null-body-forged-history.eml|null-two.eml)
+    # -11 sections 13.1 and 14.2: a Null Recipe from a domain the verifier
+    # does not accept (these runs accept none) is a PERMERROR naming the
+    # instance, found after every other check: a forged history below it
+    # is the header hash FAIL.
+    null-body.eml|null-below.eml|null-two.eml)
                              echo "PERMERROR: Message-Instance m=2 has a null recipe" ;;
     null-body-over-recipe.eml) echo "PERMERROR: Message-Instance m=3 has a null recipe" ;;
-    empty-body-forged-history.eml|auto-submitted-modified.eml)
+    null-body-forged-history.eml|empty-body-forged-history.eml|auto-submitted-modified.eml)
                              echo "FAIL: Message-Instance m=1 header hash sha256 mismatch" ;;
     # -09 (E3): Authentic From, upwards, and the Domain Policy Record.
     from-subdomain-strict.eml) echo "FAIL: DKIM2-Signature i=1 From strict.dkim2.com forbids subdomain signing" ;;
